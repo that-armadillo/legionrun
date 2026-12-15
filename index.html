@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Legionrun</title>
+    <style>
+      :root {
+        --ink: #2a2622;
+        --paper: #f3ead3;
+        --paper2: #f8f1de;
+        --player: #2f3f7a;
+        --enemy: #c8402a;
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); font-family: 'Trebuchet MS', 'Segoe UI', system-ui, sans-serif; color: var(--ink); touch-action: none; user-select: none; -webkit-user-select: none; }
+      #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+      #ui { position: fixed; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: center; padding: 8px; }
+      #ui > * { pointer-events: auto; }
+      #bottom { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 10px; justify-content: center; padding: 10px 10px 28px; pointer-events: none; }
+      #bottom > * { pointer-events: auto; }
+      .card { background: var(--paper2); border: 2.5px solid var(--ink); border-radius: 4px; box-shadow: 6px 6px 0 rgba(42, 38, 34, 0.22); padding: 16px 18px; max-width: min(560px, 100%); max-height: 100%; overflow: auto; }
+      .card h1 { margin: 0 0 4px; font-family: Georgia, 'Times New Roman', serif; font-size: clamp(22px, 5vw, 34px); letter-spacing: 1px; color: var(--ink); }
+      .card h2 { margin: 0 0 8px; font-family: Georgia, 'Times New Roman', serif; font-size: clamp(16px, 4vw, 21px); color: var(--player); }
+      .card p { margin: 6px 0; line-height: 1.35; font-size: 15px; }
+      .muted { color: #6b6458; }
+      .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1.5px solid var(--ink); border-radius: 3px; font-weight: 700; font-size: 14px; background: var(--paper); }
+      .dot { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--ink); display: inline-block; }
+      button { font: inherit; font-weight: 800; cursor: pointer; border: 2.5px solid var(--ink); border-radius: 4px; background: var(--paper2); color: var(--ink); padding: 10px 16px; box-shadow: 3px 3px 0 var(--ink); touch-action: manipulation; }
+      button:hover:not(:disabled) { background: #fff8e4; }
+      button:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+      button:disabled { background: #ddd5bf; color: #8d8672; cursor: not-allowed; box-shadow: 3px 3px 0 #8d8672; border-color: #8d8672; }
+      button:focus-visible { outline: 3px solid var(--enemy); outline-offset: 2px; }
+      button.primary { background: var(--player); color: var(--paper2); }
+      button.primary:hover { background: #3b4f93; }
+      .skill { min-width: 130px; position: relative; overflow: hidden; }
+      .skill small { display: block; font-weight: 600; font-size: 11px; color: #6b6458; }
+      .skill .cd { position: absolute; left: 0; bottom: 0; height: 100%; width: 0%; background: rgba(42, 38, 34, 0.22); pointer-events: none; }
+      .loot { display: grid; gap: 8px; margin: 10px 0; }
+      @media (max-width: 520px) {
+        #bottom { padding: 6px 24px 26px; gap: 8px; }
+        .skill { min-width: 0; flex: 1; max-width: 170px; padding: 6px 8px; font-size: 13px; }
+        .skill small { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="game" aria-label="Legionrun game"></canvas>
+    <div id="ui"></div>
+    <div id="bottom"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
