@@ -33,12 +33,22 @@
       button:disabled { background: #ddd5bf; color: #8d8672; cursor: not-allowed; box-shadow: 3px 3px 0 #8d8672; border-color: #8d8672; }
       button:focus-visible { outline: 3px solid var(--enemy); outline-offset: 2px; }
       button.primary { background: var(--player); color: var(--paper2); }
-      button.primary:hover { background: #3b4f93; }
+      button.primary:hover:not(:disabled) { background: #3b4f93; }
       .skill { min-width: 130px; position: relative; overflow: hidden; }
       .skill small { display: block; font-weight: 600; font-size: 11px; color: #6b6458; }
       .skill .cd { position: absolute; left: 0; bottom: 0; height: 100%; width: 0%; background: rgba(42, 38, 34, 0.22); pointer-events: none; }
       .loot { display: grid; gap: 8px; margin: 10px 0; }
+      .loot button { text-align: left; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .loot small { display: block; font-weight: 600; font-size: 12px; color: #6b6458; }
+      .perk-tag { font-size: 11px; font-weight: 800; letter-spacing: 0.5px; padding: 2px 6px; border: 1.5px solid var(--ink); border-radius: 3px; background: #e8d89c; color: var(--ink); flex-shrink: 0; }
+      .heroes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 8px 0; }
+      .hero-card { text-align: left; padding: 8px 10px; font-size: 13px; line-height: 1.25; }
+      .hero-card.selected { background: #fff9e6; outline: 3px solid var(--player); outline-offset: -1px; }
+      .hero-title { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 14px; }
+      .hero-sub { font-size: 11px; font-weight: 700; color: var(--player); margin: 2px 0 4px; }
+      .hero-desc { font-size: 11px; font-weight: 500; color: #5a5346; }
       @media (max-width: 520px) {
+        .heroes { grid-template-columns: 1fr; }
         #bottom { padding: 6px 24px 26px; gap: 8px; }
         .skill { min-width: 0; flex: 1; max-width: 170px; padding: 6px 8px; font-size: 13px; }
         .skill small { display: none; }

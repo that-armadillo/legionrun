@@ -1,6 +1,6 @@
 // Tiny synthesized sound effects (no assets). Starts on the first user gesture.
 let ac: AudioContext | null = null;
-let muted = false;
+let muted = typeof localStorage !== 'undefined' && localStorage.getItem('legionrun.muted') === '1';
 const last: Record<string, number> = {};
 
 function ctx(): AudioContext | null {
@@ -40,8 +40,16 @@ function throttled(key: string, minMs: number): boolean {
 }
 
 export const sfx = {
+  isMuted(): boolean {
+    return muted;
+  },
   toggleMute(): boolean {
     muted = !muted;
+    try {
+      localStorage.setItem('legionrun.muted', muted ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
     return muted;
   },
   unlock() {
@@ -73,6 +81,10 @@ export const sfx = {
   },
   skill() {
     tone(300, 0.3, 'sawtooth', 0.06, 900);
+  },
+  finale() {
+    tone(220, 0.22, 'sawtooth', 0.06, 220);
+    tone(330, 0.38, 'sawtooth', 0.07, 324, 0.18);
   },
   win() {
     [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.18, 'square', 0.06, undefined, i * 0.11));

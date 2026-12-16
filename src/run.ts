@@ -5,10 +5,11 @@ import {
   type SkillId,
   type Squad,
   DPS_SCALE,
-  SKILLS,
   SOLDIER_STATS,
   TIER_STEP,
   WEAPONS,
+  hasPerk,
+  skillSpec,
   weaponAt,
 } from './sim';
 
@@ -39,7 +40,7 @@ export interface Gate {
   value: number;
   done: boolean;
 }
-export type RewardKind = 'atk' | 'def' | 'recruit';
+export type RewardKind = 'atk' | 'def' | 'recruit' | 'cap' | 'rapid' | 'shield';
 export interface Foe {
   z: number;
   lane: number;
@@ -67,14 +68,21 @@ export interface RunPopup {
   kind: 'gate' | 'pickup' | 'crash' | 'full';
 }
 export type Phase = 'run' | 'finale' | 'won' | 'lost';
+export interface RunStats {
+  gatesHit: number;
+  barrelsBroken: number;
+  spoilsGained: number;
+}
 export interface RunState {
   level: Level;
   t: number;
   z: number;
   x: number;
   squad: Squad;
+  shield: number; // temporary overshield HP that absorbs damage before units die
   acc: number; // fractional damage taken
   lost: number;
+  stats: RunStats;
   skills: Record<SkillId, { cd: number; active: number }>;
   popups: RunPopup[];
   hits: { foe: Foe; dmg: number }[];
@@ -120,6 +128,9 @@ export function makeBarrel(z: number, lane: number, number: number, kind: Reward
 /** Short text shown on a barrel so the player can read the prize from afar. */
 export function rewardLabel(s: Squad, r: NonNullable<Foe['reward']>): { title: string; sub: string } {
   if (r.kind === 'recruit') return { title: `+${r.amount}`, sub: 'recruits' };
+  if (r.kind === 'cap') return { title: `+${r.amount} Cap`, sub: 'leadership' };
+  if (r.kind === 'rapid') return { title: 'Volley', sub: `+${Math.round(r.amount * 100)}% rate` };
+  if (r.kind === 'shield') return { title: 'Aegis', sub: `blocks ${r.amount} hits` };
   if (r.kind === 'def') return { title: 'Armour', sub: `-${Math.round((1 - DEF_FACTOR(s.defTier + 1) / DEF_FACTOR(s.defTier)) * 100)}% damage` };
   const next = weaponAt(s.atkTier + 1);
   return { title: next.name, sub: s.atkTier + 1 >= WEAPONS.length ? 'maxed' : `+${Math.round((next.mul / weaponAt(s.atkTier).mul - 1) * 100)}% damage` };
@@ -198,9 +209,30 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
       if (r % 2 === 0) {
         // A trade-off: cheap recruits in one lane, expensive gear in another. You only have time for one.
         const lanes = shuffle([0, 1, 2], rnd);
-        const gear: RewardKind = choice++ % 2 === 0 ? 'atk' : 'def';
+        const idx = choice++;
+        let gear: RewardKind;
+        let gearAmt = 1;
+        let gearHp = Math.round(40 * scale);
+        if (idx === 0) {
+          gear = 'atk';
+        } else if (idx === 1) {
+          gear = 'def';
+        } else {
+          const extras: RewardKind[] = ['rapid', 'cap', 'shield', 'atk'];
+          gear = extras[Math.floor(rnd() * extras.length)];
+          if (gear === 'rapid') {
+            gearAmt = 0.15;
+            gearHp = Math.round(36 * scale);
+          } else if (gear === 'cap') {
+            gearAmt = 20 + 5 * (battle - 1);
+            gearHp = Math.round(32 * scale);
+          } else if (gear === 'shield') {
+            gearAmt = 10 + 4 * (battle - 1);
+            gearHp = Math.round(28 * scale);
+          }
+        }
         foes.push(makeBarrel(midZ + 3, lanes[0], Math.round(12 * scale), 'recruit', 8 + 4 * (battle - 1)));
-        foes.push(makeBarrel(midZ + 3, lanes[1], Math.round(40 * scale), gear));
+        foes.push(makeBarrel(midZ + 3, lanes[1], gearHp, gear, gearAmt));
         foeLane = lanes[2];
       }
       // Foes between the gate rows: fight them while you line up for the next gates.
@@ -218,14 +250,17 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
 }
 
 export function startRun(level: Level, squad: Squad): RunState {
+  const startShieldHits = (squad.heroId === 'vanguard' ? 8 : 0) + (hasPerk(squad, 'aegis_start') ? 8 : 0);
   return {
     level,
     t: 0,
     z: 0,
     x: 0,
     squad,
+    shield: startShieldHits * SOLDIER_STATS.hp,
     acc: 0,
     lost: 0,
+    stats: { gatesHit: 0, barrelsBroken: 0, spoilsGained: 0 },
     skills: { cry: { cd: 0, active: 0 }, wall: { cd: 0, active: 0 } },
     popups: [],
     hits: [],
@@ -240,11 +275,6 @@ export function gateLabel(g: Gate): string {
   return g.kind === 'mult' ? `×${g.value}` : g.kind === 'add' ? `+${g.value}` : `−${g.value}`;
 }
 
-/**
- * Apply a gate to the counts. Growth beyond the legion's capacity conscripts units from the
- * other types instead, so composition stays a choice even when the army is full.
- * Returns the net change of the gate's own unit type.
- */
 /** Apply a gate to the squad size, never past capacity. Returns the net change. */
 export function applyGate(count: number, g: Gate, cap = Infinity): { count: number; delta: number; capped: boolean } {
   if (g.kind === 'sub') {
@@ -259,18 +289,23 @@ export function applyGate(count: number, g: Gate, cap = Infinity): { count: numb
 
 /** 0..1 progress toward the finale, for the HUD. */
 export function runProgress(s: RunState): number {
+  const total = Math.max(1, s.level.length - FINALE_GAP);
   if (s.level.mode === 'hold') {
-    const total = s.level.length - FINALE_GAP;
+    if (s.level.finale.length === 0) return 0;
     return Math.max(0, Math.min(1, 1 - (s.level.finale[0].z - FINALE_GAP) / total));
   }
-  return Math.min(1, s.z / (s.level.length - 14));
+  return Math.max(0, Math.min(1, s.z / total));
 }
 
 export function activateSkill(s: RunState, id: SkillId): boolean {
   const k = s.skills[id];
   if (s.finished || k.cd > 0) return false;
-  k.active = SKILLS[id].duration;
-  k.cd = SKILLS[id].cooldown;
+  const spec = skillSpec(s.squad.heroId, id);
+  k.active = spec.duration;
+  k.cd = spec.cooldown;
+  if (id === 'wall' && s.squad.heroId === 'vanguard') {
+    s.shield += 6 * SOLDIER_STATS.hp;
+  }
   return true;
 }
 
@@ -280,22 +315,45 @@ function allFoes(s: RunState): Foe[] {
 
 /** Damage per second the squad deals to one foe. */
 export function squadDps(s: RunState, foe: Foe): number {
-  let d = s.squad.count * SOLDIER_STATS.atk * weaponAt(s.squad.atkTier).mul * DPS_SCALE * SQUAD_DPS_BONUS;
-  if (!foe.reward) d *= 10 / (10 + SOLDIER_STATS.def * foe.defMul);
-  if (s.skills.cry.active > 0) d *= 1.4;
+  let d = s.squad.count * SOLDIER_STATS.atk * weaponAt(s.squad.atkTier).mul * (s.squad.fireRate ?? 1) * DPS_SCALE * SQUAD_DPS_BONUS;
+  if (!foe.reward) {
+    d *= 10 / (10 + SOLDIER_STATS.def * foe.defMul);
+  } else {
+    if (s.squad.heroId === 'ranger') d *= 1.25;
+    if (hasPerk(s.squad, 'barrel_breaker')) d *= 1.4;
+  }
+  if (s.phase === 'finale' || foe.big) {
+    if (s.squad.heroId === 'charioteer') d *= 1.15;
+    if (hasPerk(s.squad, 'finale_fury')) d *= 1.25;
+  }
+  if (s.skills.cry.active > 0) {
+    d *= s.squad.heroId === 'ranger' ? 1.65 : s.squad.heroId === 'charioteer' ? 1.5 : 1.4;
+  }
   return d;
+}
+
+function incomingMitigation(s: RunState): number {
+  let m = 1;
+  if (s.skills.wall.active > 0) m *= s.squad.heroId === 'vanguard' ? 0.45 : 0.6;
+  if (s.skills.cry.active > 0 && s.squad.heroId === 'charioteer') m *= 0.7;
+  return m;
 }
 
 /** Damage per second one foe group deals to the squad. */
 export function foeDps(s: RunState, foe: Foe): number {
-  let d = foeCount(foe) * SOLDIER_STATS.atk * foe.atkMul * DPS_SCALE * DEF_FACTOR(s.squad.defTier);
-  if (s.skills.wall.active > 0) d *= 0.6;
-  return d;
+  return foeCount(foe) * SOLDIER_STATS.atk * foe.atkMul * DPS_SCALE * DEF_FACTOR(s.squad.defTier) * incomingMitigation(s);
 }
 
 function damageSquad(s: RunState, dmg: number): void {
-  if (s.squad.count <= 0) return;
-  s.acc += dmg;
+  if (s.squad.count <= 0 || dmg <= 0) return;
+  let rem = dmg;
+  if (s.shield > 0) {
+    const blocked = Math.min(s.shield, rem);
+    s.shield -= blocked;
+    rem -= blocked;
+    if (rem <= 0) return;
+  }
+  s.acc += rem;
   while (s.acc >= SOLDIER_STATS.hp && s.squad.count > 0) {
     s.acc -= SOLDIER_STATS.hp;
     s.squad.count -= 1;
@@ -306,12 +364,13 @@ function damageSquad(s: RunState, dmg: number): void {
 
 /** Auto-fire picks the nearest foe group already in range to hurt you; failing that, the nearest thing ahead. */
 function nearestTarget(s: RunState): Foe | null {
+  const maxRange = FIRE_RANGE + (s.squad.heroId === 'ranger' ? 14 : 0) + (hasPerk(s.squad, 'long_shot') ? 15 : 0);
   let best: Foe | null = null;
   let bestScore = Infinity;
   for (const f of allFoes(s)) {
     if (!f.alive) continue;
     const d = f.z - s.z;
-    if (d <= 0 || d > FIRE_RANGE) continue;
+    if (d <= 0 || d > maxRange) continue;
     if (Math.abs(LANES[f.lane] - s.x) > FIRE_WIDTH) continue;
     const threat = !f.reward && d <= FOE_RANGE + 8;
     const score = threat ? d : 1000 + d;
@@ -326,25 +385,44 @@ function nearestTarget(s: RunState): Foe | null {
 /** Spoils for beating a foe group before the finale. */
 function collectSpoils(s: RunState, foe: Foe): void {
   if (foe.big) return;
-  const n = Math.max(2, Math.round((foe.maxHp / SOLDIER_STATS.hp) * SPOILS_RATE));
+  const rate = (s.squad.heroId === 'charioteer' ? 0.6 : SPOILS_RATE) + (hasPerk(s.squad, 'spoils_master') ? 0.2 : 0);
+  const n = Math.max(2, Math.round((foe.maxHp / SOLDIER_STATS.hp) * rate));
   const a = applyGate(s.squad.count, { z: 0, lane: 0, kind: 'add', value: n, done: true }, s.squad.cap);
   s.squad.count = a.count;
-  if (a.delta > 0) s.popups.push({ text: `+${a.delta} joined`, good: true, kind: 'pickup' });
+  if (a.delta > 0) {
+    s.stats.spoilsGained += a.delta;
+    s.popups.push({ text: `+${a.delta} joined`, good: true, kind: 'pickup' });
+  }
 }
 
 function collectReward(s: RunState, barrel: Foe): void {
   const r = barrel.reward;
   if (!r) return;
+  s.stats.barrelsBroken += 1;
   if (r.kind === 'atk') {
-    s.squad.atkTier = Math.min(WEAPONS.length - 1, s.squad.atkTier + 1);
-    s.popups.push({ text: `${weaponAt(s.squad.atkTier).name}!`, good: true, kind: 'pickup' });
+    if (s.squad.atkTier >= WEAPONS.length - 1) {
+      s.popups.push({ text: 'Weapon maxed', good: false, kind: 'full' });
+    } else {
+      s.squad.atkTier += 1;
+      s.popups.push({ text: `${weaponAt(s.squad.atkTier).name}!`, good: true, kind: 'pickup' });
+    }
   } else if (r.kind === 'def') {
     s.squad.defTier += 1;
     s.popups.push({ text: 'Armour +1', good: true, kind: 'pickup' });
+  } else if (r.kind === 'cap') {
+    s.squad.cap += r.amount;
+    s.popups.push({ text: `+${r.amount} capacity`, good: true, kind: 'pickup' });
+  } else if (r.kind === 'rapid') {
+    s.squad.fireRate = Math.round(((s.squad.fireRate ?? 1) + r.amount) * 100) / 100;
+    s.popups.push({ text: `Volley +${Math.round(r.amount * 100)}%`, good: true, kind: 'pickup' });
+  } else if (r.kind === 'shield') {
+    s.shield += r.amount * SOLDIER_STATS.hp;
+    s.popups.push({ text: `Aegis +${r.amount}`, good: true, kind: 'pickup' });
   } else {
     const a = applyGate(s.squad.count, { z: 0, lane: 0, kind: 'add', value: r.amount, done: true }, s.squad.cap);
     s.squad.count = a.count;
-    s.popups.push({ text: `+${a.delta} soldiers`, good: true, kind: 'pickup' });
+    if (a.delta > 0) s.popups.push({ text: `+${a.delta} soldiers`, good: true, kind: 'pickup' });
+    if (a.capped) s.popups.push({ text: 'Legion full', good: false, kind: 'full' });
   }
 }
 
@@ -352,7 +430,8 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
   if (s.finished) return;
   s.t += dt;
   const tx = Math.max(-X_LIMIT, Math.min(X_LIMIT, targetX));
-  const maxStep = STEER_SPEED * dt * steerScale;
+  const steerBonus = (s.squad.heroId === 'charioteer' ? 1.25 : 1) * (hasPerk(s.squad, 'fleet_foot') ? 1.25 : 1);
+  const maxStep = STEER_SPEED * steerBonus * dt * steerScale;
   s.x += Math.max(-maxStep, Math.min(maxStep, tx - s.x));
   s.popups = [];
   s.hits = [];
@@ -372,7 +451,7 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
       for (const g of s.level.gates) g.z -= shift;
       for (const f of s.level.foes) f.z -= shift;
       for (const f of s.level.finale) f.z -= shift;
-      if (s.level.finale[0].z <= FINALE_GAP) {
+      if (s.level.finale.length > 0 && s.level.finale[0].z <= FINALE_GAP) {
         for (const f of s.level.finale) f.z = FINALE_GAP;
         s.phase = 'finale';
       }
@@ -383,10 +462,14 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
     if (g.done || g.z > s.z) continue;
     g.done = true;
     if (Math.abs(s.x - LANES[g.lane]) <= LANE_HALF) {
-      const a = applyGate(s.squad.count, g, s.squad.cap);
+      s.stats.gatesHit += 1;
+      const effGate = g.kind === 'add' && hasPerk(s.squad, 'gate_bonus') ? { ...g, value: Math.round(g.value * 1.25) } : g;
+      const a = applyGate(s.squad.count, effGate, s.squad.cap);
       s.squad.count = a.count;
-      const sign = a.delta >= 0 ? '+' : '';
-      s.popups.push({ text: `${sign}${a.delta} soldiers`, good: a.delta >= 0, kind: 'gate' });
+      if (a.delta !== 0 || !a.capped) {
+        const sign = a.delta >= 0 ? '+' : '';
+        s.popups.push({ text: `${sign}${a.delta} soldiers`, good: a.delta >= 0, kind: 'gate' });
+      }
       if (a.capped) s.popups.push({ text: 'Legion full', good: false, kind: 'full' });
     }
   }
@@ -397,8 +480,10 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
     f.alive = false;
     if (Math.abs(LANES[f.lane] - s.x) <= LANE_HALF) {
       const before = s.squad.count;
-      damageSquad(s, f.hp * 0.6);
-      s.popups.push({ text: `-${before - s.squad.count} crashed`, good: false, kind: 'crash' });
+      const crashMul = (s.squad.heroId === 'vanguard' ? 0.8 : 1) * incomingMitigation(s);
+      damageSquad(s, f.hp * 0.6 * DEF_FACTOR(s.squad.defTier) * crashMul);
+      const lost = before - s.squad.count;
+      if (lost > 0) s.popups.push({ text: `-${lost} crashed`, good: false, kind: 'crash' });
     }
   }
 
@@ -424,9 +509,10 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
   }
   if (incoming > 0) damageSquad(s, incoming);
 
+  const cdRate = hasPerk(s.squad, 'quick_orders') ? 1.25 : 1;
   for (const id of ['cry', 'wall'] as SkillId[]) {
     const k = s.skills[id];
-    k.cd = Math.max(0, k.cd - dt);
+    k.cd = Math.max(0, k.cd - dt * cdRate);
     k.active = Math.max(0, k.active - dt);
   }
 

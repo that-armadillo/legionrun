@@ -1,6 +1,7 @@
 // Procedural art in a paper-and-ink style: flat colour fills, ink outlines, light hatching.
 // Everything is drawn once into offscreen canvases and cached.
 import { type Biome, type SceneryKind, BIOMES, ENEMY, INK, PAPER_LIGHT, PLAYER } from './biome';
+import { type RewardKind } from './run';
 
 /** Sprite kinds. Only 'phalanx' (the soldier) is used by the game. */
 type UnitType = 'phalanx';
@@ -59,7 +60,7 @@ let roadTex: HTMLCanvasElement | null = null;
 export function roadTexture(): HTMLCanvasElement {
   if (roadTex) return roadTex;
   const [c, g] = make(256, 256);
-  g.fillStyle = PAPER_LIGHT;
+  g.fillStyle = current.road;
   g.fillRect(0, 0, 256, 256);
   const r = rng(11);
   g.fillStyle = INK;
@@ -83,12 +84,51 @@ export function roadTexture(): HTMLCanvasElement {
   return c;
 }
 
+let bridgeTex: HTMLCanvasElement | null = null;
+/** Stone flagstone bridge deck tile, 256x256 logical pixels, for Hold the line battles. */
+export function bridgeTexture(): HTMLCanvasElement {
+  if (bridgeTex) return bridgeTex;
+  const [c, g] = make(256, 256);
+  g.fillStyle = '#e2dccb';
+  g.fillRect(0, 0, 256, 256);
+  const r = rng(29);
+  // Subtle alternating stone block shading.
+  const rows = 8;
+  const rowH = 256 / rows;
+  for (let row = 0; row < rows; row++) {
+    const y = row * rowH;
+    const cols = 4;
+    const colW = 256 / cols;
+    const off = (row % 2) * (colW * 0.5);
+    for (let col = -1; col <= cols; col++) {
+      const x = col * colW + off;
+      const shade = r() < 0.35 ? 'rgba(42,38,34,0.06)' : r() < 0.7 ? 'rgba(255,250,238,0.18)' : 'rgba(42,38,34,0.03)';
+      g.fillStyle = shade;
+      g.fillRect(x + 1, y + 1, colW - 2, rowH - 2);
+      g.strokeStyle = 'rgba(42,38,34,0.22)';
+      g.lineWidth = 1.4;
+      g.strokeRect(x, y, colW, rowH);
+    }
+  }
+  g.fillStyle = INK;
+  for (let i = 0; i < 200; i++) {
+    g.globalAlpha = 0.04 + r() * 0.08;
+    g.fillRect(r() * 256, r() * 256, 1 + r() * 1.5, 1 + r() * 1.5);
+  }
+  g.globalAlpha = 1;
+  bridgeTex = c;
+  return c;
+}
+
 // ---------------------------------------------------------------- scenery
 
 const sceneryCache = new Map<string, HTMLCanvasElement>();
 let current: Biome = BIOMES[0];
 export function setBiome(b: Biome) {
-  if (b.id !== current.id) sceneryCache.clear();
+  if (b.id !== current.id) {
+    sceneryCache.clear();
+    roadTex = null;
+  }
   current = b;
 }
 
@@ -355,10 +395,10 @@ function weapon(g: CanvasRenderingContext2D, tier: number, x: number) {
 }
 
 /** A cached soldier frame. Player units are seen from behind, enemies from the front. */
-export function soldierSprite(_type: UnitType, enemy: boolean, tier: number, frame: number): HTMLCanvasElement {
+export function soldierSprite(_type: UnitType, enemy: boolean, tier: number, frame: number, plume = '#d9a441'): HTMLCanvasElement {
   const t = Math.max(0, Math.min(4, tier));
   const f = ((frame % FRAMES) + FRAMES) % FRAMES;
-  const key = `${enemy ? 1 : 0}|${t}|${f}`;
+  const key = `${enemy ? 1 : 0}|${t}|${f}|${enemy ? '' : plume}`;
   const hit = spriteCache.get(key);
   if (hit) return hit;
   const [c, g] = make(SPRITE_W, SPRITE_H);
@@ -414,7 +454,7 @@ export function soldierSprite(_type: UnitType, enemy: boolean, tier: number, fra
     g.beginPath();
     g.moveTo(40, 38 - bob);
     g.quadraticCurveTo(46, 30 - bob, 42, 24 - bob);
-    g.strokeStyle = '#d9a441';
+    g.strokeStyle = plume;
     g.lineWidth = 3.2;
     g.stroke();
   }
@@ -434,8 +474,9 @@ export function drawSoldier(
   height: number,
   alpha = 1,
   lie = 0,
+  plume?: string,
 ) {
-  const img = soldierSprite(type, enemy, tier, frame);
+  const img = soldierSprite(type, enemy, tier, frame, plume);
   const w = (height * SPRITE_W) / SPRITE_H;
   const feet = (SPRITE_FEET / SPRITE_H) * height;
   g.globalAlpha = alpha;
@@ -453,8 +494,8 @@ export function drawSoldier(
 
 // ---------------------------------------------------------------- icons
 
-/** Reward glyphs for barrels: a spear (weapons), a shield (armour) or a soldier with a plus (recruits). */
-export function drawRewardIcon(g: CanvasRenderingContext2D, kind: 'atk' | 'def' | 'recruit', x: number, y: number, size: number, color: string) {
+/** Reward glyphs for barrels: spear (weapons), shield (armour), soldier+ (recruits), banner (cap), arrows (volley), aegis (overshield). */
+export function drawRewardIcon(g: CanvasRenderingContext2D, kind: RewardKind, x: number, y: number, size: number, color: string) {
   g.save();
   g.translate(x, y);
   g.scale(size / 40, size / 40);
@@ -494,6 +535,45 @@ export function drawRewardIcon(g: CanvasRenderingContext2D, kind: 'atk' | 'def' 
     g.quadraticCurveTo(-10, 11, -10, 2);
     g.closePath();
     inked(g, color, 2.4);
+  } else if (kind === 'cap') {
+    // Leadership banner on a staff.
+    g.beginPath();
+    g.moveTo(-8, 13);
+    g.lineTo(-8, -12);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(-8, -11);
+    g.lineTo(12, -5);
+    g.lineTo(-8, 3);
+    g.closePath();
+    inked(g, color, 2.2);
+  } else if (kind === 'rapid') {
+    // Three fast streaks / arrows.
+    for (const [ox, oy] of [[-7, 6], [0, 0], [7, -6]] as const) {
+      g.beginPath();
+      g.moveTo(ox - 5, oy + 5);
+      g.lineTo(ox + 5, oy - 5);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(ox + 7, oy - 7);
+      g.lineTo(ox + 6, oy - 1);
+      g.lineTo(ox + 1, oy - 6);
+      g.closePath();
+      inked(g, color, 1.6);
+    }
+  } else if (kind === 'shield') {
+    // Radiant aegis barrier.
+    g.beginPath();
+    g.arc(0, 0, 11, 0, Math.PI * 2);
+    inked(g, color, 2.4);
+    g.beginPath();
+    g.moveTo(0, -6);
+    g.lineTo(0, 6);
+    g.moveTo(-6, 0);
+    g.lineTo(6, 0);
+    g.strokeStyle = PAPER_LIGHT;
+    g.lineWidth = 2.6;
+    g.stroke();
   } else {
     g.beginPath();
     g.arc(-3, -7, 4.5, 0, Math.PI * 2);
@@ -509,6 +589,51 @@ export function drawRewardIcon(g: CanvasRenderingContext2D, kind: 'atk' | 'def' 
     g.lineTo(10, 8);
     g.moveTo(5, 3);
     g.lineTo(15, 3);
+    g.stroke();
+  }
+  g.restore();
+}
+
+/** Tiny ink-and-paper vector icons for the HUD (replaces mismatched OS emojis). */
+export function drawHudIcon(g: CanvasRenderingContext2D, kind: 'weapon' | 'armour' | 'shield', x: number, y: number, size: number) {
+  g.save();
+  g.translate(x, y);
+  g.scale(size / 20, size / 20);
+  g.lineJoin = 'round';
+  g.lineCap = 'round';
+  g.strokeStyle = INK;
+  g.lineWidth = 2.2;
+  if (kind === 'weapon') {
+    g.beginPath();
+    g.moveTo(-7, 7);
+    g.lineTo(5, -5);
+    g.stroke();
+    g.beginPath();
+    g.moveTo(9, -9);
+    g.lineTo(7, -1);
+    g.lineTo(1, -7);
+    g.closePath();
+    inked(g, '#d9a441', 1.6);
+  } else if (kind === 'armour') {
+    g.beginPath();
+    g.moveTo(-6, -7);
+    g.lineTo(6, -7);
+    g.lineTo(6, 1);
+    g.quadraticCurveTo(6, 7, 0, 9);
+    g.quadraticCurveTo(-6, 7, -6, 1);
+    g.closePath();
+    inked(g, '#6f82c4', 1.8);
+  } else {
+    g.beginPath();
+    g.arc(0, 0, 7, 0, Math.PI * 2);
+    inked(g, '#4f9fb8', 1.8);
+    g.beginPath();
+    g.moveTo(0, -3.5);
+    g.lineTo(0, 3.5);
+    g.moveTo(-3.5, 0);
+    g.lineTo(3.5, 0);
+    g.strokeStyle = PAPER_LIGHT;
+    g.lineWidth = 1.8;
     g.stroke();
   }
   g.restore();
