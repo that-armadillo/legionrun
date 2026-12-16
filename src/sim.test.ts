@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { type Squad, WEAPONS, cloneSquad, newSquad } from './sim';
+import { type Squad, WEAPONS, cloneSquad, createHeroSquad, newSquad } from './sim';
 import {
   type Gate,
   type Level,
   type RunState,
+  FINALE_GAP,
   LANES,
   RUN_SPEED,
   activateSkill,
@@ -16,6 +17,7 @@ import {
   makeBarrel,
   makeFoe,
   rewardLabel,
+  runProgress,
   simulateRun,
   squadDps,
   startRun,
@@ -311,5 +313,118 @@ describe('spoils and target priority', () => {
     runFor(s, 1, 0);
     expect(foe.hp).toBeLessThan(foe.maxHp);
     expect(barrel.hp).toBe(barrel.maxHp);
+  });
+
+  it('shows Legion full instead of +0 soldiers when capped at a gate', () => {
+    const lvl = arena([]);
+    lvl.gates.push({ z: 0.5, lane: 1, kind: 'add', value: 10, done: false });
+    const s = startRun(lvl, { count: 120, atkTier: 0, defTier: 0, cap: 120 });
+    advanceRun(s, 0.2, 0);
+    expect(s.popups.map((p) => p.text)).toEqual(['Legion full']);
+  });
+
+  it('reaches runProgress 1 exactly at the finale stop distance', () => {
+    const lvl = arena([], 200);
+    const s = startRun(lvl, squad(20));
+    s.z = lvl.length - FINALE_GAP - 1;
+    expect(runProgress(s)).toBeLessThan(1);
+    s.z = lvl.length - FINALE_GAP;
+    expect(runProgress(s)).toBe(1);
+  });
+
+  it('armour and shield wall reduce crash damage', () => {
+    const crashLoss = (defTier: number, wall: boolean) => {
+      const foe = makeFoe(5, 1, 60);
+      const s = startRun(arena([foe]), { ...squad(80), defTier });
+      if (wall) activateSkill(s, 'wall');
+      runFor(s, 1, 0);
+      return s.lost;
+    };
+    const base = crashLoss(0, false);
+    expect(crashLoss(3, false)).toBeLessThan(base);
+    expect(crashLoss(0, true)).toBeLessThan(base);
+  });
+
+  it('cap, rapid, and shield barrels grant their bonuses and track stats', () => {
+    const capB = makeBarrel(40, 1, 2, 'cap', 25);
+    const rapidB = makeBarrel(44, 1, 2, 'rapid', 0.15);
+    const shieldB = makeBarrel(48, 1, 2, 'shield', 10);
+    const s = startRun(arena([capB, rapidB, shieldB]), { count: 60, atkTier: 0, defTier: 0, cap: 120, fireRate: 1 });
+    const foe = makeFoe(100, 1, 20);
+    const baseDps = squadDps(s, foe);
+    runFor(s, 4, 0);
+    expect(s.squad.cap).toBe(145);
+    expect(s.squad.fireRate).toBeCloseTo(1.15);
+    expect(squadDps(s, foe)).toBeGreaterThan(baseDps * 1.1);
+    expect(s.shield).toBeGreaterThan(0);
+    expect(s.stats.barrelsBroken).toBe(3);
+  });
+
+  it('aegis shield absorbs incoming damage before killing soldiers', () => {
+    const foe = makeFoe(20, 1, 15);
+    const s = startRun(arena([foe]), squad(30));
+    s.shield = 5000;
+    runFor(s, 2, 0);
+    expect(s.squad.count).toBe(30);
+    expect(s.shield).toBeLessThan(5000);
+  });
+});
+
+describe('heroes and perks', () => {
+  it('vanguard starts with armour, extra cap, and battle-start aegis; Iron Phalanx adds more aegis', () => {
+    const sq = createHeroSquad('vanguard', 1);
+    expect(sq.defTier).toBe(1);
+    expect(sq.cap).toBe(150);
+    const s = startRun(arena([]), sq);
+    expect(s.shield).toBeGreaterThan(0);
+    const before = s.shield;
+    activateSkill(s, 'wall');
+    expect(s.shield).toBeGreaterThan(before);
+  });
+
+  it('ranger starts with javelins, longer range, and bonus barrel damage', () => {
+    const sq = createHeroSquad('ranger', 1);
+    expect(sq.atkTier).toBe(1);
+    const farFoe = makeFoe(70, 1, 10);
+    const s = startRun(arena([farFoe]), sq);
+    advanceRun(s, 0.1, 0);
+    expect(s.target).toBe(farFoe);
+
+    const barrel = makeBarrel(30, 1, 50, 'def');
+    const baseRun = startRun(arena([barrel]), { ...squad(20), atkTier: 1 });
+    const rangerRun = startRun(arena([barrel]), { ...squad(20), atkTier: 1, heroId: 'ranger' });
+    expect(squadDps(rangerRun, barrel)).toBeGreaterThan(squadDps(baseRun, barrel) * 1.2);
+  });
+
+  it('charioteer recruits more spoils and deals bonus finale damage', () => {
+    const base = startRun(arena([makeFoe(55, 1, 10)]), squad(60));
+    const ch = startRun(arena([makeFoe(55, 1, 10)]), { ...squad(60), heroId: 'charioteer' });
+    runFor(base, 4, 0);
+    runFor(ch, 4, 0);
+    expect(ch.stats.spoilsGained).toBeGreaterThan(base.stats.spoilsGained);
+
+    const big = makeFoe(30, 1, 100, 0, true);
+    expect(squadDps(startRun(arena([big]), { ...squad(30), heroId: 'charioteer' }), big)).toBeGreaterThan(
+      squadDps(startRun(arena([big]), squad(30)), big),
+    );
+  });
+
+  it('perks apply barrel damage, faster cooldowns, and positive gate bonus', () => {
+    const barrel = makeBarrel(30, 1, 50, 'def');
+    const plain = startRun(arena([barrel]), squad(20));
+    const perked = startRun(arena([barrel]), { ...squad(20), perks: ['barrel_breaker', 'quick_orders', 'gate_bonus'] });
+    expect(squadDps(perked, barrel)).toBeGreaterThan(squadDps(plain, barrel) * 1.35);
+
+    activateSkill(plain, 'cry');
+    activateSkill(perked, 'cry');
+    advanceRun(plain, 2, 0);
+    advanceRun(perked, 2, 0);
+    expect(perked.skills.cry.cd).toBeLessThan(plain.skills.cry.cd);
+
+    const lvl = arena([]);
+    lvl.gates.push({ z: 0.5, lane: 1, kind: 'add', value: 20, done: false });
+    const gRun = startRun(lvl, { ...squad(20), perks: ['gate_bonus'] });
+    advanceRun(gRun, 0.2, 0);
+    expect(gRun.squad.count).toBe(45);
   });
 });

@@ -1,27 +1,35 @@
 import {
+  type HeroId,
+  type PerkId,
   type SkillId,
   type Squad,
   type ProjStyle,
   type UnitType,
   CAP_PER_BATTLE,
-  SKILLS,
+  HEROES,
+  PERKS,
   SOLDIER,
   SOLDIER_STATS,
   TIER_STEP,
   WEAPONS,
   cloneSquad,
-  newSquad,
+  createHeroSquad,
+  heroById,
+  perkById,
+  skillSpec,
   weaponAt,
 } from './sim';
 import {
   type Foe,
   type Level,
+  type RewardKind,
   type RunState,
   FOE_RANGE,
   FOE_WIDTH,
   LANES,
   RUN_SPEED,
   STEER_SPEED,
+  X_LIMIT,
   activateSkill,
   advanceRun,
   runProgress,
@@ -33,7 +41,7 @@ import {
   mulberry32,
   startRun,
 } from './run';
-import { FRAMES, barrelSprite, drawRewardIcon, drawSoldier, roadTexture, setBiome, treeSprite } from './art';
+import { FRAMES, barrelSprite, bridgeTexture, drawHudIcon, drawRewardIcon, drawSoldier, roadTexture, setBiome, treeSprite } from './art';
 import { sfx } from './audio';
 import { ENEMY, INK, PAPER_LIGHT, PLAYER, biomeFor } from './biome';
 
@@ -57,13 +65,111 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+// ---------- persistence ----------
+const SAVE_KEY = 'legionrun.save';
+const BEST_KEY = 'legionrun.best';
+const HERO_KEY = 'legionrun.hero';
+interface SavedRun {
+  battle: number;
+  runSeed: number;
+  squad: Squad;
+}
+function loadHeroPref(): HeroId {
+  try {
+    const v = localStorage.getItem(HERO_KEY) as HeroId | null;
+    if (v && HEROES.some((h) => h.id === v)) return v;
+  } catch {
+    // ignore
+  }
+  return 'vanguard';
+}
+function saveHeroPref(id: HeroId) {
+  try {
+    localStorage.setItem(HERO_KEY, id);
+  } catch {
+    // ignore
+  }
+}
+function loadBest(): number {
+  try {
+    const v = Number(localStorage.getItem(BEST_KEY));
+    return Number.isFinite(v) && v >= 1 ? Math.floor(v) : 1;
+  } catch {
+    return 1;
+  }
+}
+function recordBest(b: number) {
+  if (b <= bestBattle) return;
+  bestBattle = b;
+  try {
+    localStorage.setItem(BEST_KEY, String(bestBattle));
+  } catch {
+    // ignore
+  }
+}
+function loadSave(): SavedRun | null {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const d = JSON.parse(raw) as Partial<SavedRun>;
+    if (
+      typeof d.battle === 'number' &&
+      d.battle >= 1 &&
+      typeof d.runSeed === 'number' &&
+      d.squad &&
+      typeof d.squad.count === 'number' &&
+      d.squad.count > 0 &&
+      typeof d.squad.cap === 'number'
+    ) {
+      return {
+        battle: Math.floor(d.battle),
+        runSeed: Math.floor(d.runSeed),
+        squad: {
+          count: Math.max(1, Math.floor(d.squad.count)),
+          atkTier: Math.max(0, Math.min(WEAPONS.length - 1, Math.floor(d.squad.atkTier || 0))),
+          defTier: Math.max(0, Math.floor(d.squad.defTier || 0)),
+          cap: Math.max(1, Math.floor(d.squad.cap)),
+          fireRate: typeof d.squad.fireRate === 'number' && d.squad.fireRate >= 1 ? d.squad.fireRate : 1,
+          heroId: d.squad.heroId && HEROES.some((h) => h.id === d.squad!.heroId) ? d.squad.heroId : 'vanguard',
+          perks: Array.isArray(d.squad.perks)
+            ? d.squad.perks.filter((p): p is PerkId => PERKS.some((k) => k.id === p))
+            : [],
+        },
+      };
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  return null;
+}
+function writeSave() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ battle, runSeed, squad }));
+  } catch {
+    // ignore
+  }
+}
+function clearSave() {
+  try {
+    localStorage.removeItem(SAVE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 // ---------- game state ----------
 /** Even battles are 'hold' battles: the squad stands still and the world flows in. */
 const modeFor = (b: number): Mode => (b % 2 === 0 ? 'hold' : 'march');
+const params = new URLSearchParams(location.search);
+const hasUrlOverride = params.has('battle') || params.has('seed');
+let bestBattle = loadBest();
+const restored = !hasUrlOverride ? loadSave() : null;
+let selectedHero: HeroId = restored?.squad.heroId ?? loadHeroPref();
 let screen: Screen = 'intro';
-let battle = Math.max(1, Number(new URLSearchParams(location.search).get('battle')) || 1);
-let runSeed = Math.floor(Math.random() * 1e6);
-let squad: Squad = newSquad();
+let battle = restored ? restored.battle : Math.max(1, Number(params.get('battle')) || 1);
+let runSeed = restored ? restored.runSeed : params.has('seed') ? Math.max(1, Number(params.get('seed')) || 1) : Math.floor(Math.random() * 1e6);
+let squad: Squad = restored ? restored.squad : createHeroSquad(selectedHero, battle);
+recordBest(battle);
 let level: Level = generateLevel(battle, runSeed, modeFor(battle));
 let run: RunState = startRun(level, cloneSquad(squad));
 let targetX = 0;
@@ -91,7 +197,7 @@ interface Particle {
   enemy?: boolean;
   tier?: number;
   dir?: number;
-  reward?: 'atk' | 'def' | 'recruit';
+  reward?: RewardKind;
 }
 interface Proj {
   u: number;
@@ -130,6 +236,8 @@ let shotAcc = 0;
 let foeShotAcc = 0;
 let dustAcc = 0;
 let lastLossText = 0;
+let prevPhase: RunState['phase'] = 'run';
+let finaleBannerUntil = 0;
 const perf = { ground: 0, world: 0, crowd: 0, fx: 0 };
 let crowdPts: CrowdPoint[] = [];
 
@@ -140,8 +248,17 @@ interface CrowdPoint {
   k: number;
 }
 
-const armyChips = (n: number, atk: number, def: number) =>
-  `<span class="chip"><span class="dot" style="background:${SOLDIER_STATS.color}"></span>${n} soldiers</span> <span class="chip">${weaponAt(atk).name}</span> <span class="chip">Armour ${def}</span>`;
+const REWARD_COLORS: Record<RewardKind, string> = {
+  recruit: '#d9a441',
+  atk: '#7a5bd0',
+  def: '#2d7a7a',
+  cap: '#2f6a4f',
+  rapid: '#c96a2b',
+  shield: '#3a8aa8',
+};
+
+const armyChips = (n: number, atk: number, def: number, fireRate = 1) =>
+  `<span class="chip"><span class="dot" style="background:${PLAYER}"></span>${n} soldiers</span> <span class="chip">${weaponAt(atk).name}${fireRate > 1.01 ? ` ×${fireRate.toFixed(2).replace(/\.?0+$/, '')}` : ''}</span> <span class="chip">Armour ${def}</span>`;
 
 // ---------- screens (DOM) ----------
 function setUI(html: string) {
@@ -156,23 +273,66 @@ function prepareBattle() {
   showIntro();
 }
 
+function startFreshRun(seed = Math.floor(Math.random() * 1e6)) {
+  clearSave();
+  battle = 1;
+  runSeed = seed;
+  squad = createHeroSquad(selectedHero, 1);
+  prepareBattle();
+}
+
+function selectHero(id: HeroId) {
+  selectedHero = id;
+  saveHeroPref(id);
+  squad = createHeroSquad(id, battle);
+  run = startRun(level, cloneSquad(squad));
+  showIntro();
+}
+
+function perkChips(perks?: PerkId[]): string {
+  if (!perks || perks.length === 0) return '';
+  return `<div class="row" style="margin-top:6px">${perks.map((id) => `<span class="chip" title="${perkById(id).desc}">${perkById(id).name}</span>`).join('')}</div>`;
+}
+
 function showIntro() {
   screen = 'intro';
   bottom.innerHTML = '';
+  recordBest(battle);
+  const hero = heroById(squad.heroId ?? selectedHero);
+  const heroSection =
+    battle === 1
+      ? `<p><b>Choose your commander:</b></p>
+         <div class="heroes">${HEROES.map(
+           (h, i) => `
+           <button class="hero-card${h.id === selectedHero ? ' selected' : ''}" data-hero="${h.id}">
+             <div class="hero-title"><span class="dot" style="background:${h.color}"></span>${i + 1}. ${h.name}</div>
+             <div class="hero-sub">${h.title} · ${h.startSummary}</div>
+             <div class="hero-desc">${h.passive}</div>
+           </button>`,
+         ).join('')}</div>`
+      : hero
+        ? `<p><b>Commander:</b> <span class="chip"><span class="dot" style="background:${hero.color}"></span>${hero.name} (${hero.title})</span></p>${perkChips(squad.perks)}`
+        : '';
   setUI(`
     <div class="card" role="dialog" aria-label="Battle ${battle}">
       <h1>Legionrun</h1>
       <h2>Battle ${battle} · ${biomeFor(battle).name} · ${level.mode === 'hold' ? 'Hold the line' : 'March'}</h2>
-      <p class="muted">${level.mode === 'hold' ? '<b>Hold the line:</b> your legion stands its ground while gates, barrels and foes roll in down the lanes. Pick which lane to stand in before each one arrives.' : '<b>March:</b> your legion advances through a static world.'}</p>
-      <p><b>Your army</b> (capacity ${squad.cap}):</p>
-      <div class="row">${armyChips(squad.count, squad.atkTier, squad.defTier)}</div>
-      <p><b>Enemy army waiting at the end:</b></p>
-      <div class="row"><span class="chip">${level.enemy.count} soldiers</span></div>
-      <p class="muted">Your squad fires at whatever is ahead in your lane, so steering aims your shots. Shoot the <b>barrels</b> open for recruits, armour and weapon upgrades. Gates marked + or × add soldiers, red hatched gates take them away (never past your capacity). Barrels come in pairs: <b>recruits</b> are cheap to crack, <b>weapons and armour</b> take longer, and you only have time to shoot one. Beat a foe group and part of it joins you. Foes crash into your ranks if they arrive alive, and the army at the end fights back.</p>
-      <p class="muted"><b>Steer:</b> ← → / A D, or drag. <b>Skills:</b> keys 1 and 2 or the buttons. <b>M</b> mutes.</p>
-      <div class="row" style="margin-top:10px"><button class="primary" id="go">Start run</button></div>
+      <p class="muted">${level.mode === 'hold' ? '<b>Hold the line:</b> your legion holds a stone bridge while gates, barrels and foes roll in down the lanes.' : '<b>March:</b> your legion advances through a static world.'}</p>
+      ${heroSection}
+      <p><b>Your army</b> (cap ${squad.cap}) vs <span class="chip">${level.enemy.count} enemies</span>:</p>
+      <div class="row">${armyChips(squad.count, squad.atkTier, squad.defTier, squad.fireRate)}</div>
+      <p class="muted"><b>Steer:</b> ← → / A D, or drag. <b>Skills:</b> 1 &amp; 2. <b>P</b> pauses · <b>M</b> mutes · Seed #${runSeed}${bestBattle > 1 ? ` · Best: Battle ${bestBattle}` : ''}</p>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="go">Start run</button>
+        ${battle > 1 ? '<button id="reset-run">New run</button>' : ''}
+      </div>
     </div>`);
   (document.getElementById('go') as HTMLButtonElement).onclick = startRunPhase;
+  document.querySelectorAll<HTMLButtonElement>('[data-hero]').forEach((b) => {
+    b.onclick = () => selectHero(b.dataset.hero as HeroId);
+  });
+  const resetBtn = document.getElementById('reset-run') as HTMLButtonElement | null;
+  if (resetBtn) resetBtn.onclick = () => startFreshRun();
 }
 
 function resetEffects() {
@@ -188,6 +348,8 @@ function resetEffects() {
   crowdPop = 0;
   shotAcc = 0;
   foeShotAcc = 0;
+  prevPhase = 'run';
+  finaleBannerUntil = 0;
   prevTotal = run.squad.count;
   for (const f of [...run.level.foes, ...run.level.finale]) foeWasAlive.set(f, f.alive);
 }
@@ -199,8 +361,32 @@ const SPEEDS = [
   { label: 'Fast', value: 0.85 },
   { label: 'Frantic', value: 1 },
 ];
-let speed = Number(localStorage.getItem('legionrun.speed')) || 0.6;
+const savedSpeed = Number(localStorage.getItem('legionrun.speed'));
+let speed = SPEEDS.some((s) => s.value === savedSpeed) ? savedSpeed : 0.6;
 let paused = false;
+
+function muteIcon() {
+  return sfx.isMuted() ? '🔇' : '🔊';
+}
+
+function syncMuteButtons() {
+  const btn = document.getElementById('mute') as HTMLButtonElement | null;
+  if (btn) {
+    btn.textContent = muteIcon();
+    btn.title = sfx.isMuted() ? 'Unmute (M)' : 'Mute (M)';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  const pBtn = document.getElementById('pause-mute') as HTMLButtonElement | null;
+  if (pBtn) pBtn.textContent = sfx.isMuted() ? 'Sound: Off (M)' : 'Sound: On (M)';
+}
+
+function toggleMute(showToast = true) {
+  const muted = sfx.toggleMute();
+  syncMuteButtons();
+  if (showToast && !paused) {
+    floaters.push({ text: muted ? 'Sound off' : 'Sound on', color: INK, born: now, x: W / 2, y: H * 0.12, life: 1, size: Math.min(unit() * 0.04, 24) });
+  }
+}
 
 function setPaused(p: boolean) {
   if (screen !== 'run' || run.finished) return;
@@ -214,7 +400,10 @@ function setPaused(p: boolean) {
       <h1>Paused</h1>
       <p class="muted">Game speed (it changes how fast everything moves, not the difficulty):</p>
       <div class="row">${SPEEDS.map((s) => `<button data-speed="${s.value}" class="${s.value === speed ? 'primary' : ''}">${s.label}</button>`).join('')}</div>
-      <div class="row" style="margin-top:12px"><button class="primary" id="resume">Resume (P)</button></div>
+      <div class="row" style="margin-top:12px">
+        <button class="primary" id="resume">Resume (P)</button>
+        <button id="pause-mute">${sfx.isMuted() ? 'Sound: Off (M)' : 'Sound: On (M)'}</button>
+      </div>
     </div>`);
   document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => {
     b.onclick = () => {
@@ -224,6 +413,7 @@ function setPaused(p: boolean) {
     };
   });
   (document.getElementById('resume') as HTMLButtonElement).onclick = () => setPaused(false);
+  (document.getElementById('pause-mute') as HTMLButtonElement).onclick = () => toggleMute(false);
 }
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
@@ -241,16 +431,18 @@ function startRunPhase() {
   paused = false;
   setUI('');
   bottom.innerHTML = (['cry', 'wall'] as SkillId[])
-    .map(
-      (id, i) =>
-        `<button class="skill" data-skill="${id}"><div class="cd"></div><span>${i + 1}. ${SKILLS[id].name}</span><small>${SKILLS[id].desc}</small></button>`,
-    )
+    .map((id, i) => {
+      const sp = skillSpec(run.squad.heroId, id);
+      return `<button class="skill" data-skill="${id}"><div class="cd"></div><span>${i + 1}. ${sp.name}</span><small>${sp.desc}</small></button>`;
+    })
     .join('');
-  bottom.insertAdjacentHTML('beforeend', '<button id="pause" aria-label="Pause" title="Pause (P)">❚❚</button>');
+  bottom.insertAdjacentHTML('beforeend', `<button id="pause" aria-label="Pause" title="Pause (P)">❚❚</button><button id="mute" aria-label="Mute" title="Mute (M)">${muteIcon()}</button>`);
   bottom.querySelectorAll<HTMLButtonElement>('.skill').forEach((b) => {
     b.onclick = () => useSkill(b.dataset.skill as SkillId);
   });
   (document.getElementById('pause') as HTMLButtonElement).onclick = () => setPaused(!paused);
+  (document.getElementById('mute') as HTMLButtonElement).onclick = () => toggleMute();
+  syncMuteButtons();
 }
 
 function useSkill(id: SkillId) {
@@ -275,21 +467,51 @@ function useSkill(id: SkillId) {
 
 interface Loot {
   label: string;
+  desc?: string;
+  isPerk?: boolean;
   apply: (s: Squad) => void;
 }
 function makeLoot(): Loot[] {
   const rnd = mulberry32(runSeed * 31 + battle);
-  const pool: Loot[] = [
-    { label: '+30 capacity', apply: (s) => (s.cap += 30) },
-    { label: '+12 soldiers', apply: (s) => (s.count = Math.min(s.cap, s.count + 12)) },
-    { label: 'Armour +1', apply: (s) => (s.defTier += 1) },
+  const recruits = 12 + 4 * (battle - 1);
+  const statPool: Loot[] = [
+    { label: '+30 capacity', desc: 'Raise max legion size', apply: (s) => (s.cap += 30) },
+    { label: `+${recruits} soldiers`, desc: 'Immediate reinforcements', apply: (s) => (s.count = Math.min(s.cap, s.count + recruits)) },
+    { label: 'Armour +1', desc: 'Take less damage from shots & crashes', apply: (s) => (s.defTier += 1) },
   ];
   const tier = run.squad.atkTier;
-  if (tier < WEAPONS.length - 1) pool.push({ label: `Upgrade to ${weaponAt(tier + 1).name}`, apply: (s) => (s.atkTier = Math.min(WEAPONS.length - 1, s.atkTier + 1)) });
+  if (tier < WEAPONS.length - 1) {
+    statPool.push({
+      label: `Upgrade to ${weaponAt(tier + 1).name}`,
+      desc: 'Higher squad damage',
+      apply: (s) => (s.atkTier = Math.min(WEAPONS.length - 1, s.atkTier + 1)),
+    });
+  } else {
+    statPool.push({
+      label: 'Volley +15% fire rate',
+      desc: 'Faster volleys & DPS',
+      apply: (s) => (s.fireRate = Math.round(((s.fireRate ?? 1) + 0.15) * 100) / 100),
+    });
+  }
+  const owned = new Set(run.squad.perks ?? []);
+  const unownedPerks = PERKS.filter((p) => !owned.has(p.id));
   const picks: Loot[] = [];
-  while (picks.length < 3) {
-    const i = Math.floor(rnd() * pool.length);
-    picks.push(pool.splice(i, 1)[0]);
+  // Guarantee 1 unowned Per-Run Perk in every victory draft when available.
+  if (unownedPerks.length > 0) {
+    const p = unownedPerks[Math.floor(rnd() * unownedPerks.length)];
+    picks.push({
+      label: p.name,
+      desc: p.desc,
+      isPerk: true,
+      apply: (s) => {
+        s.perks = [...(s.perks ?? []), p.id];
+        if (p.id === 'gate_bonus') s.cap += 10;
+      },
+    });
+  }
+  while (picks.length < 3 && statPool.length > 0) {
+    const i = Math.floor(rnd() * statPool.length);
+    picks.push(statPool.splice(i, 1)[0]);
   }
   return picks;
 }
@@ -301,13 +523,20 @@ function showResult() {
     sfx.win();
     const left = run.squad.count;
     const loot = makeLoot();
+    const st = run.stats;
     setUI(`
       <div class="card" role="dialog" aria-label="Victory">
         <h1>Victory!</h1>
-        <p><b>Survivors:</b></p><div class="row">${armyChips(left, run.squad.atkTier, run.squad.defTier)}</div>
-        <p class="muted">Lost in battle: ${run.lost} soldiers. Capacity grows by ${CAP_PER_BATTLE} next battle.</p>
+        <p><b>Survivors:</b></p><div class="row">${armyChips(left, run.squad.atkTier, run.squad.defTier, run.squad.fireRate)}</div>
+        ${perkChips(run.squad.perks)}
+        <p class="muted">Gates: ${st.gatesHit} · Barrels: ${st.barrelsBroken} · Spoils: +${st.spoilsGained} · Lost: ${run.lost}. Capacity +${CAP_PER_BATTLE} next battle.</p>
         <p><b>Choose a reward:</b></p>
-        <div class="loot">${loot.map((l, i) => `<button data-loot="${i}">${l.label}</button>`).join('')}</div>
+        <div class="loot">${loot
+          .map(
+            (l, i) =>
+              `<button data-loot="${i}"><span>${i + 1}. ${l.label}${l.desc ? `<small>${l.desc}</small>` : ''}</span>${l.isPerk ? '<span class="perk-tag">PERK</span>' : ''}</button>`,
+          )
+          .join('')}</div>
       </div>`);
     document.querySelectorAll<HTMLButtonElement>('[data-loot]').forEach((b) => {
       b.onclick = () => {
@@ -316,27 +545,33 @@ function showResult() {
           atkTier: run.squad.atkTier,
           defTier: run.squad.defTier,
           cap: run.squad.cap + CAP_PER_BATTLE,
+          fireRate: run.squad.fireRate ?? 1,
+          heroId: run.squad.heroId,
+          perks: [...(run.squad.perks ?? [])],
         };
         loot[Number(b.dataset.loot)].apply(next);
         squad = next;
         battle += 1;
+        recordBest(battle);
+        writeSave();
         prepareBattle();
       };
     });
   } else {
     sfx.lose();
+    clearSave();
     setUI(`
       <div class="card" role="dialog" aria-label="Defeat">
         <h1>Run over</h1>
         <p>Your legion fell in battle ${battle}. A new run starts again from battle 1.</p>
-        <div class="row" style="margin-top:10px"><button class="primary" id="again">New run</button></div>
+        <p class="muted">Seed #${runSeed} · Best reached: Battle ${bestBattle}</p>
+        <div class="row" style="margin-top:10px">
+          <button class="primary" id="again">New run</button>
+          <button id="retry-seed">Retry seed #${runSeed}</button>
+        </div>
       </div>`);
-    (document.getElementById('again') as HTMLButtonElement).onclick = () => {
-      battle = 1;
-      runSeed = Math.floor(Math.random() * 1e6);
-      squad = newSquad();
-      prepareBattle();
-    };
+    (document.getElementById('again') as HTMLButtonElement).onclick = () => startFreshRun();
+    (document.getElementById('retry-seed') as HTMLButtonElement).onclick = () => startFreshRun(runSeed);
   }
 }
 
@@ -347,9 +582,30 @@ window.addEventListener('keydown', (e) => {
   sfx.unlock();
   if (screen === 'run' && ['arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
   if (e.repeat) return;
-  if (k === 'm') {
-    const muted = sfx.toggleMute();
-    floaters.push({ text: muted ? 'Sound off' : 'Sound on', color: INK, born: now, x: W / 2, y: H * 0.12, life: 1, size: Math.min(unit() * 0.04, 24) });
+  if (k === 'm') toggleMute();
+  if (screen === 'intro') {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      startRunPhase();
+      return;
+    }
+    if (battle === 1 && ['1', '2', '3'].includes(e.key)) {
+      const h = HEROES[Number(e.key) - 1];
+      if (h) selectHero(h.id);
+      return;
+    }
+  }
+  if (screen === 'result') {
+    if (!run.won && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      (document.getElementById('again') as HTMLButtonElement | null)?.click();
+      return;
+    }
+    if (run.won && ['1', '2', '3'].includes(e.key)) {
+      const btn = ui.querySelector<HTMLButtonElement>(`[data-loot="${Number(e.key) - 1}"]`);
+      if (btn) btn.click();
+      return;
+    }
   }
   if (screen === 'run' && (k === 'p' || e.key === 'Escape')) setPaused(!paused);
   if (screen === 'run') {
@@ -362,7 +618,7 @@ window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
 window.addEventListener('blur', () => keys.clear());
 const halfW = () => Math.min(W * 0.4, H * 0.42);
 function pointerToX(clientX: number) {
-  return (clientX - W / 2) / halfW();
+  return Math.max(-X_LIMIT, Math.min(X_LIMIT, (clientX - W / 2) / halfW()));
 }
 canvas.addEventListener('pointerdown', (e) => {
   sfx.unlock();
@@ -425,7 +681,7 @@ const F = 16;
 function proj(x: number, d: number) {
   const s = F / (F + Math.max(d, -F * 0.8));
   const horizon = H * 0.03;
-  const base = H * 0.82;
+  const base = H * 0.77;
   return { sx: W / 2 + x * halfW() * s, sy: horizon + (base - horizon) * s, s };
 }
 
@@ -433,28 +689,32 @@ function proj(x: number, d: number) {
 function drawGround() {
   const b = biomeFor(run.level.battle);
   setBiome(b);
+  const hold = run.level.mode === 'hold';
   const horizon = H * 0.03;
-  const base = H * 0.82;
-  ctx.fillStyle = b.wash;
+  const base = H * 0.77;
+  const sideBase = hold ? (b.id === 'ember' ? '#8c6a62' : '#9ab4c0') : b.wash;
+  const sideDark = hold ? (b.id === 'ember' ? '#75544d' : '#83a0ae') : b.washDark;
+  ctx.fillStyle = sideBase;
   ctx.fillRect(0, 0, W, H);
-  // Paper road with the land washed in flat colour on both sides, banded like map contours.
-  const tex = roadTexture();
+  // Paper road (or flagstone bridge deck in Hold mode) with contour-banded land/water on both sides.
+  const tex = hold ? bridgeTexture() : roadTexture();
   const step = 2;
   let prevBand = Number.NaN;
+  const rippleShift = hold ? now * 1.2 : 0;
   for (let y = Math.ceil(horizon) + 2; y < H; y += step) {
     const sc = (y - horizon) / (base - horizon);
     if (sc <= 0.02) continue;
     const d = F / sc - F;
     const v = (((run.z + d) * 14) % 256 + 256) % 256;
     const w = 2 * halfW() * sc;
-    const band = Math.floor((run.z + d) / 7);
+    const band = Math.floor((run.z + d + rippleShift) / (hold ? 5 : 7));
     if (band % 2 !== 0) {
-      ctx.fillStyle = b.washDark;
+      ctx.fillStyle = sideDark;
       ctx.fillRect(0, y, W / 2 - w / 2, step + 0.6);
       ctx.fillRect(W / 2 + w / 2, y, W / 2 - w / 2, step + 0.6);
     }
     if (prevBand !== band) {
-      ctx.fillStyle = 'rgba(42,38,34,0.2)';
+      ctx.fillStyle = hold ? 'rgba(248,241,222,0.28)' : 'rgba(42,38,34,0.2)';
       ctx.fillRect(0, y, W / 2 - w / 2, 1.3);
       ctx.fillRect(W / 2 + w / 2, y, W / 2 - w / 2, 1.3);
       prevBand = band;
@@ -463,36 +723,77 @@ function drawGround() {
   }
   ctx.strokeStyle = INK;
   ctx.lineCap = 'round';
-  for (const side of [-1, 1]) {
-    // Road edge: a bold ink line with a thin partner outside it.
-    for (const [off, lw] of [[1.0, 3], [1.07, 1.2]] as const) {
-      const a = proj(side * off, -F * 0.8);
-      const z = proj(side * off, 400);
-      ctx.lineWidth = lw;
+  if (hold) {
+    // Stone bridge parapet walls along both edges.
+    for (const side of [-1, 1]) {
+      const inNear = proj(side * 1.0, -F * 0.8);
+      const inFar = proj(side * 1.0, 400);
+      const outNear = proj(side * 1.16, -F * 0.8);
+      const outFar = proj(side * 1.16, 400);
+      ctx.fillStyle = '#c9bfa8';
+      ctx.beginPath();
+      ctx.moveTo(inNear.sx, inNear.sy);
+      ctx.lineTo(outNear.sx, outNear.sy);
+      ctx.lineTo(outFar.sx, outFar.sy);
+      ctx.lineTo(inFar.sx, inFar.sy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(inNear.sx, inNear.sy);
+      ctx.lineTo(inFar.sx, inFar.sy);
+      ctx.moveTo(outNear.sx, outNear.sy);
+      ctx.lineTo(outFar.sx, outFar.sy);
+      ctx.stroke();
+    }
+  } else {
+    for (const side of [-1, 1]) {
+      // Road edge: a bold ink line with a thin partner outside it.
+      for (const [off, lw] of [[1.0, 3], [1.07, 1.2]] as const) {
+        const a = proj(side * off, -F * 0.8);
+        const z = proj(side * off, 400);
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(a.sx, a.sy);
+        ctx.lineTo(z.sx, z.sy);
+        ctx.stroke();
+      }
+    }
+  }
+  // Dashed lane lines, drawn in world space so the dashes scroll with the road.
+  ctx.globalAlpha = 0.55;
+  for (const x of [-0.33, 0.33]) {
+    for (let k = 0; k < 40; k++) {
+      const d0 = k * 3 - (run.z % 3);
+      const a = proj(x, d0);
+      const z = proj(x, d0 + 1.4);
+      ctx.lineWidth = Math.max(1, 2.2 * a.s);
       ctx.beginPath();
       ctx.moveTo(a.sx, a.sy);
       ctx.lineTo(z.sx, z.sy);
       ctx.stroke();
     }
   }
-  // Dashed lane lines, drawn in world space so the dashes scroll with the road.
-  ctx.globalAlpha = 0.55;
-  for (const x of [-0.33, 0.33]) {
-    ctx.beginPath();
-    for (let k = 0; k < 40; k++) {
-      const d0 = k * 3 - (run.z % 3);
-      const a = proj(x, d0);
-      const z = proj(x, d0 + 1.4);
-      ctx.lineWidth = Math.max(1, 2.2 * a.s);
-      ctx.moveTo(a.sx, a.sy);
-      ctx.lineTo(z.sx, z.sy);
-    }
-    ctx.stroke();
-  }
   ctx.globalAlpha = 1;
 }
 
 type Drawable = { d: number; draw: () => void };
+
+function drawBridgeMerlon(side: number, d: number) {
+  const p = proj(side * 1.09, d);
+  const pw = Math.max(4, unit() * 0.048 * p.s);
+  const ph = Math.max(5, unit() * 0.056 * p.s);
+  if (p.sx + pw < 0 || p.sx - pw > W) return;
+  ctx.fillStyle = '#d8cfb8';
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = Math.max(1.2, 2.2 * p.s);
+  ctx.fillRect(p.sx - pw / 2, p.sy - ph, pw, ph);
+  ctx.strokeRect(p.sx - pw / 2, p.sy - ph, pw, ph);
+  // Capstone highlight.
+  ctx.fillStyle = '#ece5d2';
+  ctx.fillRect(p.sx - pw * 0.58, p.sy - ph - ph * 0.16, pw * 1.16, ph * 0.22);
+  ctx.strokeRect(p.sx - pw * 0.58, p.sy - ph - ph * 0.16, pw * 1.16, ph * 0.22);
+}
 
 function drawTree(side: number, i: number, k: number, d: number) {
   const h1 = hash(i * 7 + k * 31 + (side > 0 ? 5 : 0));
@@ -537,14 +838,57 @@ function drawFoe(f: Foe, d: number) {
   const flashing = (foeFlash.get(f) ?? 0) > now;
   const h = soldierH() * (f.big ? 1.25 : 0.95);
   const layout = groupLayout(f, shown, cols, spacing, f.big ? 0.5 : 0.55);
-  // Faint ground ring so the unit type of the group reads at a glance.
+  // Faint ground ring so the unit type of the group reads at a glance; highlights when firing on you in the finale.
+  const firingOnYou = f.big && run.phase === 'finale' && !run.finished && Math.abs(LANES[f.lane] - run.x) <= FOE_WIDTH;
+  if (firingOnYou) {
+    const lead = proj(run.x, 1.2);
+    ctx.save();
+    ctx.strokeStyle = `rgba(200,64,42,${0.25 + 0.15 * Math.sin(now * 9)})`;
+    ctx.lineWidth = Math.max(2, 3 * p.s);
+    ctx.setLineDash([8, 8]);
+    ctx.lineDashOffset = -now * 36;
+    ctx.beginPath();
+    ctx.moveTo(p.sx, p.sy - h * p.s * 0.15);
+    ctx.lineTo(lead.sx, lead.sy - soldierH() * 0.25);
+    ctx.stroke();
+    ctx.restore();
+  }
   ctx.strokeStyle = ENEMY;
-  ctx.lineWidth = Math.max(1.5, 2.4 * p.s);
-  ctx.setLineDash([7, 5]);
+  ctx.lineWidth = Math.max(1.5, (firingOnYou ? 3.4 : 2.4) * p.s);
+  ctx.setLineDash(firingOnYou ? [] : [7, 5]);
   ctx.beginPath();
   ctx.ellipse(p.sx, p.sy - h * p.s * 0.1, halfW() * p.s * (f.big ? 0.3 : 0.2), h * p.s * 0.35, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
+  // Commander standard on the largest finale flank so the main 50% group stands out immediately.
+  if (f.big && run.level.finale.every((other) => other.maxHp <= f.maxHp)) {
+    const poleX = p.sx;
+    const poleBaseY = p.sy - h * p.s * 0.4;
+    const poleH = h * p.s * 1.65;
+    const wave = Math.sin(now * 6) * h * p.s * 0.1;
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = Math.max(2, 3 * p.s);
+    ctx.beginPath();
+    ctx.moveTo(poleX, poleBaseY);
+    ctx.lineTo(poleX, poleBaseY - poleH);
+    ctx.stroke();
+    ctx.fillStyle = ENEMY;
+    ctx.beginPath();
+    ctx.moveTo(poleX, poleBaseY - poleH + h * p.s * 0.05);
+    ctx.lineTo(poleX + h * p.s * 0.85, poleBaseY - poleH + h * p.s * 0.24 + wave);
+    ctx.lineTo(poleX + h * p.s * 0.65, poleBaseY - poleH + h * p.s * 0.4 + wave * 0.6);
+    ctx.lineTo(poleX + h * p.s * 0.85, poleBaseY - poleH + h * p.s * 0.54 + wave);
+    ctx.lineTo(poleX, poleBaseY - poleH + h * p.s * 0.62);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Gold trim stripe on the commander banner.
+    ctx.fillStyle = '#e8b94a';
+    ctx.beginPath();
+    ctx.arc(poleX, poleBaseY - poleH, Math.max(2.5, 4 * p.s), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
   const sorted = layout.map((q, i) => ({ ...q, i })).sort((a, b) => b.d - a.d);
   for (const q of sorted) {
     const pp = proj(q.x, dd + q.d);
@@ -596,7 +940,7 @@ function drawBarrel(f: Foe, d: number) {
   text(String(foeCount(f)), p.sx, p.sy - h * 0.34, Math.max(12, w * 0.34), '#fff7e0');
   if (f.reward) {
     const bob = Math.sin(now * 3 + f.z) * w * 0.05;
-    const col = f.reward.kind === 'recruit' ? '#d9a441' : f.reward.kind === 'atk' ? '#7a5bd0' : '#2d7a7a';
+    const col = REWARD_COLORS[f.reward.kind];
     drawRewardIcon(ctx, f.reward.kind, p.sx, p.sy - h * 1.08 + bob, w * 0.55, col);
     // Plate naming the prize, so the choice between barrels reads from afar.
     const lab = rewardLabel(run.squad, f.reward);
@@ -693,12 +1037,22 @@ function drawWorld() {
     if (!f.alive || d < -2 || d > 220) continue;
     items.push({ d, draw: () => (f.reward ? drawBarrel(f, d) : drawFoe(f, d)) });
   }
-  const sp = 3.4;
-  const first = Math.floor((run.z - 8) / sp);
-  for (let i = first; i < first + 62; i++) {
-    const d = i * sp - run.z;
-    if (d < -10) continue;
-    for (const side of [-1, 1]) for (let k = 0; k < 2; k++) items.push({ d: d + k * 0.3, draw: () => drawTree(side, i, k, d) });
+  if (run.level.mode === 'hold') {
+    // Stone bridge battlements along the parapets.
+    const sp = 5.5;
+    for (let i = 0; i < 38; i++) {
+      const d = i * sp - 2;
+      if (d < -6) continue;
+      for (const side of [-1, 1]) items.push({ d, draw: () => drawBridgeMerlon(side, d) });
+    }
+  } else {
+    const sp = 3.4;
+    const first = Math.floor((run.z - 8) / sp);
+    for (let i = first; i < first + 62; i++) {
+      const d = i * sp - run.z;
+      if (d < -10) continue;
+      for (const side of [-1, 1]) for (let k = 0; k < 2; k++) items.push({ d: d + k * 0.3, draw: () => drawTree(side, i, k, d) });
+    }
   }
   items.sort((a, b) => b.d - a.d);
   for (const it of items) it.draw();
@@ -718,9 +1072,9 @@ function layoutCrowd(): CrowdPoint[] {
     const c = k % cols;
     const inRow = Math.min(cols, total - r * cols);
     let x = run.x + (c - (inRow - 1) / 2) * spacing + (r % 2 ? spacing * 0.3 : 0) + (hash(k) - 0.5) * 0.02;
-    // Keep the whole formation inside the walls.
+    // Keep the whole formation inside the walls and clear of the bottom skill bar.
     x = Math.max(-0.9, Math.min(0.9, x));
-    pts.push({ x, d: 1.2 - r * Math.min(0.75, 4.2 / rows), t: SOLDIER, k });
+    pts.push({ x, d: 1.4 - r * Math.min(0.65, 3.3 / rows), t: SOLDIER, k });
   }
   return pts;
 }
@@ -733,23 +1087,32 @@ function drawCrowd() {
   const pop = 1 + crowdPop * 0.12;
   {
     // A dashed command circle under the legion, like a unit marker on a battle map.
-    let maxDx = 0.12;
-    for (const q of crowdPts) maxDx = Math.max(maxDx, Math.abs(q.x - run.x) + 0.1);
-    const c = proj(run.x, 0.2);
+    let minX = run.x - 0.12;
+    let maxX = run.x + 0.12;
+    for (const q of crowdPts) {
+      minX = Math.min(minX, q.x - 0.08);
+      maxX = Math.max(maxX, q.x + 0.08);
+    }
+    minX = Math.max(-0.96, minX);
+    maxX = Math.min(0.96, maxX);
+    const cx = (minX + maxX) / 2;
+    const rx = (maxX - minX) / 2;
+    const c = proj(cx, 0.2);
     ctx.strokeStyle = PLAYER;
     ctx.globalAlpha = 0.55;
     ctx.lineWidth = 2;
     ctx.setLineDash([8, 6]);
     ctx.beginPath();
-    ctx.ellipse(c.sx, c.sy - soldierH() * 0.2, maxDx * halfW() * c.s, soldierH() * 0.62, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.sx, c.sy - soldierH() * 0.2, rx * halfW() * c.s, soldierH() * 0.62, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
   }
+  const plume = heroById(run.squad.heroId)?.color ?? '#d9a441';
   for (const p of sorted) {
     const pr = proj(p.x, p.d);
     const frame = (run.level.mode === 'hold' || run.phase === 'finale' ? 0 : Math.floor(now * 11 + p.k * 1.3)) % FRAMES;
-    drawSoldier(ctx, p.t, false, run.squad.atkTier, frame, pr.sx, pr.sy, soldierH() * pr.s * pop);
+    drawSoldier(ctx, p.t, false, run.squad.atkTier, frame, pr.sx, pr.sy, soldierH() * pr.s * pop, 1, 0, plume);
   }
   const lead = proj(run.x, 1.2);
   const top = lead.sy - soldierH() * 1.35;
@@ -761,6 +1124,17 @@ function drawCrowd() {
     ctx.beginPath();
     ctx.ellipse(lead.sx, lead.sy - unit() * 0.02, unit() * 0.2, unit() * 0.11, 0, 0, Math.PI * 2);
     ctx.stroke();
+  }
+  if (run.shield > 0) {
+    ctx.fillStyle = 'rgba(58,138,168,0.14)';
+    ctx.strokeStyle = 'rgba(58,138,168,0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.ellipse(lead.sx, lead.sy - unit() * 0.02, unit() * 0.23, unit() * 0.125, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
   }
   if (run.skills.wall.active > 0) {
     ctx.fillStyle = 'rgba(120,160,216,0.16)';
@@ -1019,23 +1393,35 @@ function drawRunHud() {
   ctx.fillStyle = PLAYER;
   ctx.fill();
   ctx.stroke();
-  // Squad panel: size, weapon and armour.
+  // Squad panel: size, weapon, armour, and optional Aegis shield.
   const rowH = u * 0.05;
   const px = Math.max(16, W * 0.025);
   const py = Math.max(30, H * 0.045);
   const n = run.squad.count;
-  panel(px, py, u * 0.34, rowH * 2.5);
-  ctx.fillStyle = SOLDIER_STATS.color;
+  const shieldHits = Math.ceil(run.shield / SOLDIER_STATS.hp - 1e-9);
+  const hasShield = shieldHits > 0;
+  panel(px, py, u * 0.36, rowH * (hasShield ? 3.1 : 2.5));
+  ctx.fillStyle = PLAYER;
   ctx.beginPath();
   ctx.arc(px + 14, py + rowH * 0.7, 6, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = '#0d0b08';
+  ctx.strokeStyle = INK;
   ctx.lineWidth = 1.5;
   ctx.stroke();
   text(`${n}`, px + 28, py + rowH * 0.7, u * 0.04, INK, 'left');
-  text(`/${run.squad.cap}`, px + 28 + u * 0.085, py + rowH * 0.7, u * 0.026, n >= run.squad.cap ? '#8a5a10' : '#6b6458', 'left');
-  text(`⚔ ${weaponAt(run.squad.atkTier).name}`, px + 10, py + rowH * 1.35, u * 0.026, '#8a5a10', 'left');
-  text(`🛡 Armour ${run.squad.defTier}`, px + 10, py + rowH * 2.0, u * 0.026, PLAYER, 'left');
+  const countW = ctx.measureText(`${n}`).width;
+  text(`/${run.squad.cap}`, px + 34 + countW, py + rowH * 0.7, u * 0.026, n >= run.squad.cap ? '#8a5a10' : '#6b6458', 'left');
+  const iconSz = Math.max(12, u * 0.028);
+  const rate = run.squad.fireRate ?? 1;
+  const rateTxt = rate > 1.01 ? ` ×${rate.toFixed(2).replace(/\.?0+$/, '')}` : '';
+  drawHudIcon(ctx, 'weapon', px + 14, py + rowH * 1.35, iconSz);
+  text(`${weaponAt(run.squad.atkTier).name}${rateTxt}`, px + 28, py + rowH * 1.35, u * 0.026, '#8a5a10', 'left');
+  drawHudIcon(ctx, 'armour', px + 14, py + rowH * 2.0, iconSz);
+  text(`Armour ${run.squad.defTier}`, px + 28, py + rowH * 2.0, u * 0.026, PLAYER, 'left');
+  if (hasShield) {
+    drawHudIcon(ctx, 'shield', px + 14, py + rowH * 2.65, iconSz);
+    text(`Aegis ${shieldHits}`, px + 28, py + rowH * 2.65, u * 0.026, '#2a6f8a', 'left');
+  }
   // Remaining finale army.
   let left = 0;
   for (const f of run.level.finale) left += foeCount(f);
@@ -1044,7 +1430,22 @@ function drawRunHud() {
   panel(ex0, py, ew, rowH * 1.9);
   text('ENEMY ARMY', ex0 + ew / 2, py + u * 0.022, u * 0.024, ENEMY);
   text(`${left}`, ex0 + ew / 2, py + u * 0.022 + rowH * 0.95, u * 0.04, INK);
-  if (run.phase === 'finale') text('FINALE: face the enemy groups', W / 2, H * 0.2, Math.min(u * 0.04, 26), '#8a5a10');
+  if (run.phase === 'finale') {
+    const threats = run.level.finale.filter((f) => f.alive && Math.abs(LANES[f.lane] - run.x) <= FOE_WIDTH).length;
+    const bannerA = finaleBannerUntil > now ? Math.min(1, (finaleBannerUntil - now) * 1.4) : 0;
+    if (bannerA > 0) {
+      ctx.save();
+      ctx.globalAlpha = bannerA;
+      const bw2 = Math.min(W * 0.72, u * 0.7);
+      const bh2 = Math.min(54, u * 0.09);
+      panel(W / 2 - bw2 / 2, H * 0.14 - bh2 / 2, bw2, bh2);
+      text(`FINAL CLASH · BATTLE ${run.level.battle}`, W / 2, H * 0.14, Math.min(u * 0.04, 24), ENEMY);
+      ctx.restore();
+    } else if (!run.finished) {
+      const hint = threats > 1 ? `${threats} flanks firing — steer to an edge` : 'FINALE: clear the remaining flanks';
+      text(hint, W / 2, H * 0.18, Math.min(u * 0.032, 21), threats > 1 ? ENEMY : '#8a5a10');
+    }
+  }
 }
 
 function drawFloaters() {
@@ -1073,7 +1474,7 @@ function updateSkillButtons() {
     const disabled = s.cd > 0 || run.finished;
     if (b.disabled !== disabled) b.disabled = disabled;
     // Writing styles every frame forces a style recalc; only write when the rounded value moves.
-    const width = `${Math.round((s.cd / SKILLS[id].cooldown) * 1000) / 10}%`;
+    const width = `${Math.round((s.cd / skillSpec(run.squad.heroId, id).cooldown) * 1000) / 10}%`;
     const cd = b.querySelector('.cd') as HTMLElement;
     if (cd.style.width !== width) cd.style.width = width;
     const outline = s.active > 0 ? '3px solid #c8402a' : '';
@@ -1137,6 +1538,12 @@ function spawnCorpse(wx: number, wz: number, type: UnitType, enemy: boolean, tie
 }
 
 function processSimEvents(dt: number) {
+  if (run.phase === 'finale' && prevPhase !== 'finale') {
+    sfx.finale();
+    finaleBannerUntil = now + 2.2;
+    shake = Math.max(shake, 0.3);
+  }
+  prevPhase = run.phase;
   const lead = proj(run.x, 1.2);
   for (const p of run.popups) {
     // Stack messages that are on screen together instead of drawing them on top of each other.
@@ -1169,7 +1576,7 @@ function processSimEvents(dt: number) {
   // Squad volleys: the projectile style follows the current weapon.
   const total = run.squad.count;
   if (run.target && !run.finished && total > 0) {
-    shotAcc += dt * (14 + Math.min(80, total * 0.55));
+    shotAcc += dt * (14 + Math.min(80, total * 0.55)) * (run.squad.fireRate ?? 1);
     while (shotAcc >= 1) {
       shotAcc -= 1;
       const type = weaponAt(run.squad.atkTier).proj;
@@ -1236,7 +1643,7 @@ function processSimEvents(dt: number) {
     const k = prevTotal - nowTotal;
     for (let i = 0; i < Math.min(10, k); i++) {
       const w = crowdWorldPoint();
-      spawnCorpse(w.x, run.z + w.d, SOLDIER, false, 0);
+      spawnCorpse(w.x, run.z + w.d, SOLDIER, false, run.squad.atkTier);
     }
     vignette = Math.max(vignette, Math.min(0.5, 0.1 + k * 0.03));
     if (now - lastLossText > 0.3) {
@@ -1255,7 +1662,8 @@ function processSimEvents(dt: number) {
         burst(p.sx, p.sy - unit() * 0.05 * p.s, '#b98048', 16, 380 * Math.max(0.6, p.s), 'chip', Math.max(3, 6 * p.s));
         burst(p.sx, p.sy - unit() * 0.05 * p.s, '#d99a1c', 16, 320 * Math.max(0.6, p.s));
         burst(p.sx, p.sy, '#a89a7a', 8, 120, 'puff', unit() * 0.012);
-        particles.push({ kind: 'icon', x: p.sx, y: p.sy - unit() * 0.1 * p.s, vx: 0, vy: 0, g: 0, life: 0.7, max: 0.7, size: 1, color: '#d9b45a', reward: f.reward.kind });
+        const rewardColor = REWARD_COLORS[f.reward.kind];
+        particles.push({ kind: 'icon', x: p.sx, y: p.sy - unit() * 0.1 * p.s, vx: 0, vy: 0, g: 0, life: 0.7, max: 0.7, size: 1, color: rewardColor, reward: f.reward.kind });
         shake = Math.max(shake, 0.2);
       } else {
         const cols = f.big ? 7 : 4;
@@ -1283,7 +1691,10 @@ function processSimEvents(dt: number) {
       if (dmg >= 1 && d > 0 && f.alive) {
         const p = foeScreen(f);
         const shown = f.reward ? Math.max(1, Math.round(dmg / 6)) : Math.round(dmg);
-        floaters.push({ text: `-${shown}`, color: '#8a5a10', born: now, x: p.sx + rand(-1, 1) * 18, y: p.sy - soldierH() * p.s * 1.1, life: 0.6, size: Math.max(11, unit() * 0.03 * Math.max(0.7, p.s)) });
+        // Offset barrel damage numbers to the side/lower half so they never cover the prize plate.
+        const fx = f.reward ? p.sx + (f.lane === 2 ? -1 : 1) * unit() * 0.075 * Math.max(0.6, p.s) + rand(-6, 6) : p.sx + rand(-1, 1) * 18;
+        const fy = f.reward ? p.sy - soldierH() * p.s * 0.45 : p.sy - soldierH() * p.s * 1.1;
+        floaters.push({ text: `-${shown}`, color: '#8a5a10', born: now, x: fx, y: fy, life: 0.6, size: Math.max(11, unit() * 0.03 * Math.max(0.7, p.s)) });
       }
     }
     foeDmg.clear();
@@ -1324,7 +1735,7 @@ function frame(t: number) {
     let dir = 0;
     if (keys.has('arrowleft') || keys.has('a')) dir -= 1;
     if (keys.has('arrowright') || keys.has('d')) dir += 1;
-    if (dir !== 0 && !paused) targetX = Math.max(-1, Math.min(1, targetX + dir * STEER_SPEED * dt * 1.4));
+    if (dir !== 0 && !paused) targetX = Math.max(-X_LIMIT, Math.min(X_LIMIT, targetX + dir * STEER_SPEED * dt * 1.4));
     const simDt = paused ? 0 : dt * speed;
     // Steering stays as responsive as at full speed; only the world slows down.
     if (!paused) advanceRun(run, simDt, targetX, 1 / speed);
@@ -1334,7 +1745,7 @@ function frame(t: number) {
       resultAt = 0;
       showResult();
     }
-  } else if (screen === 'intro') {
+  } else if (screen === 'intro' && run.level.mode === 'march') {
     run.z = (run.z + RUN_SPEED * 0.4 * dt) % 40;
   }
   updateParticles(screen === 'run' ? (paused ? 0 : dt * speed) : dt);
