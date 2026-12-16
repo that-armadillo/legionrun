@@ -306,13 +306,21 @@ describe('spoils and target priority', () => {
     expect(s.squad.count).toBeGreaterThan(55);
   });
 
-  it('shoots a close foe group before a barrel standing in front of it', () => {
+  it('shoots a barrel standing in front of a farther foe instead of shooting through it', () => {
     const barrel = makeBarrel(20, 1, 200, 'atk');
     const foe = makeFoe(26, 1, 40);
     const s = startRun(arena([barrel, foe]), squad(60));
     runFor(s, 1, 0);
-    expect(foe.hp).toBeLessThan(foe.maxHp);
-    expect(barrel.hp).toBe(barrel.maxHp);
+    expect(barrel.hp).toBeLessThan(barrel.maxHp);
+    expect(foe.hp).toBe(foe.maxHp);
+  });
+
+  it('prefers a barrel centered in your lane over a foe in an adjacent lane', () => {
+    const barrel = makeBarrel(28, 1, 200, 'atk');
+    const sideFoe = makeFoe(22, 0, 40);
+    const s = startRun(arena([barrel, sideFoe]), squad(60));
+    advanceRun(s, 0.2, -0.22); // still inside middle lane, within FIRE_WIDTH of lane 0
+    expect(s.target).toBe(barrel);
   });
 
   it('shows Legion full instead of +0 soldiers when capped at a gate', () => {

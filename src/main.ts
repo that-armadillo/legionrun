@@ -1116,25 +1116,28 @@ function drawCrowd() {
   }
   const lead = proj(run.x, 1.2);
   const top = lead.sy - soldierH() * 1.35;
+  const shieldHits = Math.ceil(run.shield / SOLDIER_STATS.hp - 1e-9);
   panel(lead.sx - unit() * 0.06, top - unit() * 0.03, unit() * 0.12, unit() * 0.06);
   text(String(sum), lead.sx, top, unit() * 0.045 * (1 + crowdPop * 0.25), sum >= run.squad.cap ? '#8a5a10' : INK);
+  if (shieldHits > 0) {
+    const sx = lead.sx + unit() * 0.068;
+    const sw = unit() * 0.072;
+    const sh = unit() * 0.044;
+    roundRect(sx, top - sh / 2, sw, sh, 4);
+    ctx.fillStyle = '#d7ecf3';
+    ctx.fill();
+    ctx.strokeStyle = '#2a6f8a';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    drawHudIcon(ctx, 'shield', sx + sh * 0.42, top, sh * 0.56);
+    text(String(shieldHits), sx + sh * 0.8 + (sw - sh * 0.8) * 0.45, top, unit() * 0.026, '#2a6f8a');
+  }
   if (run.skills.cry.active > 0) {
     ctx.strokeStyle = `rgba(232,160,74,${0.45 + 0.3 * Math.sin(now * 14)})`;
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.ellipse(lead.sx, lead.sy - unit() * 0.02, unit() * 0.2, unit() * 0.11, 0, 0, Math.PI * 2);
     ctx.stroke();
-  }
-  if (run.shield > 0) {
-    ctx.fillStyle = 'rgba(58,138,168,0.14)';
-    ctx.strokeStyle = 'rgba(58,138,168,0.85)';
-    ctx.lineWidth = 2.5;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    ctx.ellipse(lead.sx, lead.sy - unit() * 0.02, unit() * 0.23, unit() * 0.125, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.setLineDash([]);
   }
   if (run.skills.wall.active > 0) {
     ctx.fillStyle = 'rgba(120,160,216,0.16)';
