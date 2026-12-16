@@ -362,7 +362,7 @@ function damageSquad(s: RunState, dmg: number): void {
   if (s.squad.count === 0) s.acc = 0;
 }
 
-/** Auto-fire picks the nearest foe group already in range to hurt you; failing that, the nearest thing ahead. */
+/** Auto-fire picks the nearest target ahead in your lane, preferring targets directly in your lane over off-lane ones. */
 function nearestTarget(s: RunState): Foe | null {
   const maxRange = FIRE_RANGE + (s.squad.heroId === 'ranger' ? 14 : 0) + (hasPerk(s.squad, 'long_shot') ? 15 : 0);
   let best: Foe | null = null;
@@ -371,9 +371,10 @@ function nearestTarget(s: RunState): Foe | null {
     if (!f.alive) continue;
     const d = f.z - s.z;
     if (d <= 0 || d > maxRange) continue;
-    if (Math.abs(LANES[f.lane] - s.x) > FIRE_WIDTH) continue;
-    const threat = !f.reward && d <= FOE_RANGE + 8;
-    const score = threat ? d : 1000 + d;
+    const dx = Math.abs(LANES[f.lane] - s.x);
+    if (dx > FIRE_WIDTH) continue;
+    // Shoot whatever is physically nearest in your lane so shots never pass through a barrel to hit a farther foe.
+    const score = d + (dx > LANE_HALF ? 100 : 0);
     if (score < bestScore) {
       bestScore = score;
       best = f;
