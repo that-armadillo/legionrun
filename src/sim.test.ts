@@ -5,6 +5,7 @@ import {
   type Level,
   type RunState,
   FINALE_GAP,
+  FOE_RANGE,
   LANES,
   RUN_SPEED,
   activateSkill,
@@ -12,6 +13,7 @@ import {
   applyGate,
   foeCount,
   foeDps,
+  gateDps,
   generateLevel,
   greedyLane,
   makeBarrel,
@@ -22,6 +24,7 @@ import {
   squadDps,
   startRun,
 } from './run';
+import { generateCampaignMap, getAvailableNodes, getCampOptions, getEventForNode, selectMapNode } from './map';
 
 function squad(count: number): Squad {
   return { count, atkTier: 0, defTier: 0, cap: 1000 };
@@ -58,7 +61,7 @@ describe('weapons and armour', () => {
 
 describe('live combat', () => {
   it('fires at a foe in the squad lane while running', () => {
-    const foe = makeFoe(80, 1, 6);
+    const foe = makeFoe(50, 1, 6);
     const s = startRun(arena([foe]), squad(30));
     runFor(s, 3, 0);
     expect(foe.hp).toBeLessThan(foe.maxHp);
@@ -390,10 +393,10 @@ describe('heroes and perks', () => {
     expect(s.shield).toBeGreaterThan(before);
   });
 
-  it('ranger starts with javelins, longer range, and bonus barrel damage', () => {
+  it('ranger starts with spears, longer range, and bonus barrel damage', () => {
     const sq = createHeroSquad('ranger', 1);
     expect(sq.atkTier).toBe(1);
-    const farFoe = makeFoe(70, 1, 10);
+    const farFoe = makeFoe(42, 1, 10);
     const s = startRun(arena([farFoe]), sq);
     advanceRun(s, 0.1, 0);
     expect(s.target).toBe(farFoe);
@@ -405,8 +408,8 @@ describe('heroes and perks', () => {
   });
 
   it('charioteer recruits more spoils and deals bonus finale damage', () => {
-    const base = startRun(arena([makeFoe(55, 1, 10)]), squad(60));
-    const ch = startRun(arena([makeFoe(55, 1, 10)]), { ...squad(60), heroId: 'charioteer' });
+    const base = startRun(arena([makeFoe(40, 1, 10)]), squad(60));
+    const ch = startRun(arena([makeFoe(40, 1, 10)]), { ...squad(60), heroId: 'charioteer' });
     runFor(base, 4, 0);
     runFor(ch, 4, 0);
     expect(ch.stats.spoilsGained).toBeGreaterThan(base.stats.spoilsGained);
@@ -434,5 +437,130 @@ describe('heroes and perks', () => {
     const gRun = startRun(lvl, { ...squad(20), perks: ['gate_bonus'] });
     advanceRun(gRun, 0.2, 0);
     expect(gRun.squad.count).toBe(45);
+  });
+
+  it('engineer starts with higher fire rate and cap, deals bonus barrel/gate dmg, and gains Aegis from barrels', () => {
+    const sq = createHeroSquad('engineer', 1);
+    expect(sq.fireRate).toBeCloseTo(1.15);
+    expect(sq.cap).toBe(135);
+    const barrel = makeBarrel(30, 1, 2, 'recruit', 4);
+    const s = startRun(arena([barrel]), sq);
+    expect(gateDps(s)).toBeGreaterThan(gateDps(startRun(arena([]), { ...squad(12), fireRate: 1.15 })));
+    runFor(s, 3, 0);
+    expect(s.shield).toBeGreaterThan(0);
+  });
+
+  it('gate_sniper and war_chest perks boost gate damage and barrel Aegis', () => {
+    const base = startRun(arena([]), squad(20));
+    const sniper = startRun(arena([]), { ...squad(20), perks: ['gate_sniper'] });
+    expect(gateDps(sniper)).toBeGreaterThan(gateDps(base) * 1.5);
+
+    const barrel = makeBarrel(30, 1, 2, 'def');
+    const chest = startRun(arena([barrel]), { ...squad(40), perks: ['war_chest'] });
+    runFor(chest, 3, 0);
+    expect(chest.shield).toBeGreaterThan(0);
+  });
+});
+
+describe('chargeable gates, archetypes, and finale barrages', () => {
+  it('shooting a chargeable sub gate flips it positive and caps at maxValue', () => {
+    const lvl = arena([]);
+    const g: Gate = { z: 35, lane: 1, kind: 'sub', value: 3, done: false, chargeable: true, chargeAcc: 0, maxValue: 6 };
+    lvl.gates.push(g);
+    const s = startRun(lvl, { ...squad(80), atkTier: 2 });
+    runFor(s, 4.5, 0);
+    expect(g.kind).toBe('add');
+    expect(g.value).toBeGreaterThanOrEqual(1);
+    expect(g.value).toBeLessThanOrEqual(6);
+  });
+
+  it('enemy archetypes differ in speed, durability, and range', () => {
+    const raider = makeFoe(50, 1, 10, 0, false, 'raider');
+    const shield = makeFoe(50, 1, 10, 0, false, 'shield');
+    const skirmisher = makeFoe(FOE_RANGE + 8, 1, 10, 0, false, 'skirmisher');
+    const plain = makeFoe(FOE_RANGE + 8, 1, 10, 0, false, 'soldier');
+
+    const sA = startRun(arena([raider]), squad(30));
+    const sB = startRun(arena([shield]), squad(30));
+    expect(squadDps(sB, shield)).toBeLessThan(squadDps(sA, raider));
+
+    runFor(sA, 2, 0);
+    runFor(sB, 2, 0);
+    expect(raider.z).toBeLessThan(shield.z);
+
+    const sSkirm = startRun(arena([skirmisher]), squad(50));
+    const sPlain = startRun(arena([plain]), squad(50));
+    advanceRun(sSkirm, 0.2, 0);
+    advanceRun(sPlain, 0.2, 0);
+    expect(sSkirm.acc + sSkirm.lost * 30).toBeGreaterThan(0);
+    expect(sPlain.acc + sPlain.lost * 30).toBe(0);
+  });
+
+  it('finale barrages telegraph and damage the squad unless steered clear', () => {
+    const mkBossState = () => {
+      const lvl = arena([], 20);
+      lvl.boss = true;
+      lvl.finale = [makeFoe(20, 1, 500, 0, true, 'boss')];
+      const s = startRun(lvl, { ...squad(200), atkTier: 0, defTier: 3 });
+      s.phase = 'finale';
+      s.z = 9;
+      return s;
+    };
+
+    const stay = mkBossState();
+    runFor(stay, 3.3, 0);
+    expect(stay.barrage).not.toBeNull();
+    const hitLane = stay.barrage!.lanes[0];
+    const beforeStay = stay.squad.count;
+    runFor(stay, 2, LANES[hitLane]);
+    expect(stay.squad.count).toBeLessThan(beforeStay);
+
+    const dodge = mkBossState();
+    runFor(dodge, 3.3, 0);
+    const safeLane = [0, 1, 2].find((l) => !dodge.barrage!.lanes.includes(l))!;
+    // Move into safe lane and wait for barrage to resolve.
+    let sawDodged = false;
+    for (let i = 0; i < 60; i++) {
+      advanceRun(dodge, 1 / 30, LANES[safeLane]);
+      if (dodge.barrageEvent === 'dodged') sawDodged = true;
+    }
+    expect(sawDodged).toBe(true);
+  });
+});
+
+describe('campaign map, camp, and events', () => {
+  it('generates a deterministic 5-step campaign map ending at a boss', () => {
+    const a = generateCampaignMap(42);
+    const b = generateCampaignMap(42);
+    expect(a.nodes).toEqual(b.nodes);
+    const step0 = getAvailableNodes(a);
+    expect(step0.length).toBe(1);
+    expect(step0[0].step).toBe(0);
+
+    let cur = step0[0];
+    selectMapNode(a, cur.id);
+    for (let step = 1; step <= 4; step++) {
+      const avail = getAvailableNodes(a);
+      expect(avail.length).toBeGreaterThanOrEqual(1);
+      expect(avail.every((n) => n.step === step)).toBe(true);
+      cur = avail[0];
+      expect(selectMapNode(a, cur.id)).toBe(cur);
+    }
+    expect(cur.kind).toBe('boss');
+    expect(getAvailableNodes(a).length).toBe(0);
+  });
+
+  it('camp and event choices update the squad cleanly', () => {
+    const sq = createHeroSquad('vanguard', 2);
+    const camp = getCampOptions(sq, 2);
+    expect(camp.length).toBe(3);
+    const beforeCap = sq.cap;
+    camp[1].apply(sq);
+    expect(sq.cap).toBeGreaterThan(beforeCap);
+
+    const ev = getEventForNode(7, 1, sq);
+    expect(ev.choices.length).toBe(2);
+    ev.choices[1].apply(sq);
+    expect(sq.count).toBeGreaterThan(0);
   });
 });

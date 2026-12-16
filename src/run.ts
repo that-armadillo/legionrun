@@ -18,7 +18,7 @@ export const LANE_HALF = 0.33;
 export const RUN_SPEED = 7; // distance units per second
 export const STEER_SPEED = 1.8; // lane units per second
 export const X_LIMIT = 0.8; // the crowd has width, so the centre never reaches the walls
-export const FIRE_RANGE = 60; // squad can hit foes this far ahead
+export const FIRE_RANGE = 36; // squad can hit foes this far ahead
 export const FIRE_WIDTH = 0.5; // ...if their lane is within this of the squad
 export const FOE_RANGE = 30; // foes shoot back when this close
 export const FOE_WIDTH = 0.75;
@@ -33,14 +33,22 @@ export const SQUAD_DPS_BONUS = 1.6;
 export const SPOILS_RATE = 0.4;
 export const HOLD_CHARGE = 3.4; // extra speed of foe groups in hold mode
 
+export const GATE_CHARGE_HP = 14;
+
 export interface Gate {
   z: number;
   lane: number;
   kind: 'mult' | 'add' | 'sub';
   value: number;
   done: boolean;
+  /** If true, shooting this gate raises its value (and can flip a red gate positive). */
+  chargeable?: boolean;
+  chargeAcc?: number;
+  startValue?: number;
+  maxValue?: number;
 }
 export type RewardKind = 'atk' | 'def' | 'recruit' | 'cap' | 'rapid' | 'shield';
+export type FoeArchetype = 'soldier' | 'raider' | 'shield' | 'skirmisher' | 'boss';
 export interface Foe {
   z: number;
   lane: number;
@@ -50,17 +58,25 @@ export interface Foe {
   defMul: number;
   alive: boolean;
   big: boolean; // part of the finale army
+  archetype?: FoeArchetype;
   /** A barrel: shoot it open to get this reward. It never moves or fights back. */
   reward?: { kind: RewardKind; amount: number };
 }
 export interface Level {
   battle: number;
   mode: Mode;
+  elite?: boolean;
+  boss?: boolean;
   length: number; // z of the finale army
   gates: Gate[];
   foes: Foe[];
   finale: Foe[];
   enemy: EnemySetup;
+}
+export interface Barrage {
+  lanes: number[];
+  timer: number;
+  duration: number;
 }
 export interface RunPopup {
   text: string;
@@ -86,7 +102,14 @@ export interface RunState {
   skills: Record<SkillId, { cd: number; active: number }>;
   popups: RunPopup[];
   hits: { foe: Foe; dmg: number }[];
+  gateHits: { gate: Gate; dmg: number; flipped: boolean }[];
   target: Foe | null;
+  targetGate: Gate | null;
+  barrage: Barrage | null;
+  barrageCd: number;
+  barrageEvent: 'warn' | 'hit' | 'dodged' | null;
+  bossSummonCd: number;
+  bossSummonsLeft: number;
   phase: Phase;
   finished: boolean;
   won: boolean;
@@ -139,32 +162,70 @@ export function rewardLabel(s: Squad, r: NonNullable<Foe['reward']>): { title: s
 /** Damage taken shrinks with armour tiers. */
 export const DEF_FACTOR = (tier: number): number => 10 / (10 + SOLDIER_STATS.def * (1 + TIER_STEP * tier));
 
-export function makeFoe(z: number, lane: number, count: number, tier = 0, big = false): Foe {
-  const maxHp = count * SOLDIER_STATS.hp;
-  return { z, lane, maxHp, hp: maxHp, atkMul: 1 + TIER_STEP * tier, defMul: 1 + TIER_STEP * tier, alive: count > 0, big };
+export function archetypeMods(a?: FoeArchetype) {
+  if (a === 'raider') return { speedMul: 1.45, defMul: 0.8, atkMul: 1.1, rangeBonus: -4, crashMul: 1.3 };
+  if (a === 'shield') return { speedMul: 0.72, defMul: 1.65, atkMul: 0.9, rangeBonus: 0, crashMul: 0.9 };
+  if (a === 'skirmisher') return { speedMul: 0.95, defMul: 0.85, atkMul: 1.05, rangeBonus: 14, crashMul: 0.85 };
+  if (a === 'boss') return { speedMul: 0, defMul: 1.25, atkMul: 1.1, rangeBonus: 8, crashMul: 1 };
+  return { speedMul: 1, defMul: 1, atkMul: 1, rangeBonus: 0, crashMul: 1 };
 }
 
-export const FINALE_BASE = 215;
-export const FINALE_PER_BATTLE = 75;
+export function makeFoe(z: number, lane: number, count: number, tier = 0, big = false, archetype: FoeArchetype = 'soldier'): Foe {
+  const maxHp = count * SOLDIER_STATS.hp;
+  const mods = archetypeMods(archetype);
+  return {
+    z,
+    lane,
+    maxHp,
+    hp: maxHp,
+    atkMul: (1 + TIER_STEP * tier) * mods.atkMul,
+    defMul: (1 + TIER_STEP * tier) * mods.defMul,
+    alive: count > 0,
+    big,
+    archetype,
+  };
+}
+
+export const FINALE_BASE = 190;
+export const FINALE_PER_BATTLE = 115;
 
 export function generateEnemy(battle: number): EnemySetup {
-  return { count: FINALE_BASE + FINALE_PER_BATTLE * (battle - 1), tier: Math.floor((battle - 1) / 2) };
+  const ramp = 20 * Math.max(0, battle - 2) * (battle - 1);
+  return { count: FINALE_BASE + FINALE_PER_BATTLE * (battle - 1) + ramp, tier: Math.floor((battle - 1) / 2) };
 }
 
 export const GATE_ROWS = 7;
 export const FIRST_ROW_Z = 30;
 export const ROW_GAP = 35;
 
-export function generateLevel(battle: number, seed: number, mode: Mode = 'march'): Level {
+export interface LevelOpts {
+  elite?: boolean;
+  boss?: boolean;
+  hard?: boolean;
+}
+
+export function generateLevel(battle: number, seed: number, mode: Mode = 'march', opts?: LevelOpts): Level {
   const rnd = mulberry32(seed * 7919 + battle);
+  const archRnd = mulberry32(seed * 3571 + battle * 101);
   const gates: Gate[] = [];
   const foes: Foe[] = [];
-  const addBase = Math.round(10 * (1 + 0.5 * (battle - 1)));
-  const foeBase = 5 + 2 * (battle - 1);
+  const addBase = Math.round(10 * (1 + 0.35 * (battle - 1)));
+  const foeBase = 5 + 4 * (battle - 1) + (opts?.elite ? 2 : 0) + (opts?.hard ? 1 : 0);
+  const foeTier = Math.floor((battle - 1) / 2);
   // Rows that hold a small monster group in one lane instead of a gate.
   const foeRows = new Set<number>([1, 3, 5]);
+  const multRow = rnd() < 0.5 ? 3 : 4;
   const scale = 1 + 0.25 * (battle - 1);
   let choice = 0;
+
+  const pickArchetype = (row: number): FoeArchetype => {
+    if (battle === 1 && row < 3) return 'soldier';
+    const roll = archRnd();
+    if (roll < 0.22) return 'raider';
+    if (roll < 0.4) return 'shield';
+    if (battle >= 2 && roll < 0.55) return 'skirmisher';
+    return 'soldier';
+  };
 
   for (let r = 0; r < GATE_ROWS; r++) {
     const z = FIRST_ROW_Z + r * ROW_GAP;
@@ -172,40 +233,49 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
     const rowGates: Gate[] = [];
     for (let lane = 0; lane < 3; lane++) {
       if (lane === blockedLane) {
-        foes.push(makeFoe(z, lane, Math.max(3, foeBase - 2 + 2 * r)));
+        foes.push(makeFoe(z, lane, Math.max(3, foeBase - 2 + 2 * r), foeTier, false, pickArchetype(r)));
         continue;
       }
       const roll = rnd();
       let kind: Gate['kind'] = 'add';
       let value = addBase;
-      if (roll < 0.28) {
-        kind = 'mult';
-        value = 2;
-      } else if (roll < 0.36) {
-        kind = 'mult';
-        value = 3;
+      if (roll < 0.34) {
+        value = Math.round(addBase * 1.6);
       } else if (roll < 0.62) {
-        value = Math.round(addBase * 1.5);
-      } else if (roll < 0.8) {
         kind = 'sub';
         value = Math.round(addBase * 0.9);
       }
       rowGates.push({ z, lane, kind, value, done: false });
+    }
+    // At most one ×2 gate per battle (on row 3 or 4), so + gates and spoils matter all run.
+    if (r === multRow && rowGates.length > 0) {
+      const pick = rowGates[Math.floor(rnd() * rowGates.length)];
+      pick.kind = 'mult';
+      pick.value = 2;
     }
     // Never a row of only bad gates.
     if (rowGates.length > 0 && rowGates.every((g) => g.kind === 'sub')) {
       rowGates[0].kind = 'add';
       rowGates[0].value = addBase;
     }
+    if (r === 2 || r === 5) {
+      const sub = rowGates.find((g) => g.kind === 'sub');
+      if (sub) {
+        sub.chargeable = true;
+        sub.chargeAcc = 0;
+        sub.startValue = -sub.value;
+        sub.maxValue = Math.round(addBase * 1.4);
+      }
+    }
     gates.push(...rowGates);
-    // Guarded gates: the juiciest gate of some rows has a foe group standing in front of it.
-    if (r === 2 || r === 4 || r === 6) {
+    // Guarded gates: the juiciest gate of some rows has a foe group standing clearly in front of it.
+    if (r === 2 || r === multRow || r === 6) {
       const best = rowGates.find((g) => g.kind === 'mult') ?? rowGates.find((g) => g.kind === 'add');
-      if (best) foes.push(makeFoe(z - 9, best.lane, Math.max(3, foeBase - 1 + 2 * r)));
+      if (best) foes.push(makeFoe(z - 11, best.lane, Math.max(3, foeBase - 1 + 2 * r), foeTier, false, pickArchetype(r)));
     }
     if (r < GATE_ROWS - 1) {
-      const midZ = z + ROW_GAP / 2;
-      let foeLane = Math.floor(rnd() * 3);
+      const midZ = z + ROW_GAP * 0.56;
+      let foeLane = blockedLane >= 0 ? blockedLane : Math.floor(rnd() * 3);
       if (r % 2 === 0) {
         // A trade-off: cheap recruits in one lane, expensive gear in another. You only have time for one.
         const lanes = shuffle([0, 1, 2], rnd);
@@ -236,17 +306,19 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
         foeLane = lanes[2];
       }
       // Foes between the gate rows: fight them while you line up for the next gates.
-      foes.push(makeFoe(midZ, foeLane, Math.max(3, foeBase + 2 * r - 1)));
+      foes.push(makeFoe(midZ, foeLane, Math.max(3, foeBase + 2 * r - 1), foeTier, false, pickArchetype(r)));
     }
   }
   const length = FIRST_ROW_Z + (GATE_ROWS - 1) * ROW_GAP + 45;
-  const enemy = generateEnemy(battle);
+  const baseEnemy = generateEnemy(battle);
+  const countMul = (opts?.hard ? 1.2 : 1) * (opts?.elite ? 1.25 : 1) * (opts?.boss ? 1.15 : 1);
+  const enemy: EnemySetup = { count: Math.round(baseEnemy.count * countMul), tier: baseEnemy.tier };
   // The finale army stands in three groups, one per lane; one lane holds half of it.
   const weights = shuffle([0.5, 0.25, 0.25], rnd);
   const shares = weights.map((w) => Math.round(enemy.count * w));
   shares[2] += enemy.count - shares.reduce((x, y) => x + y, 0);
-  const finale = shares.map((n, lane) => makeFoe(length, lane, n, enemy.tier, true));
-  return { battle, mode, length, gates, foes, finale, enemy };
+  const finale = shares.map((n, lane) => makeFoe(length, lane, n, enemy.tier, true, opts?.boss && weights[lane] === 0.5 ? 'boss' : 'soldier'));
+  return { battle, mode, elite: !!opts?.elite, boss: !!opts?.boss, length, gates, foes, finale, enemy };
 }
 
 export function startRun(level: Level, squad: Squad): RunState {
@@ -264,7 +336,14 @@ export function startRun(level: Level, squad: Squad): RunState {
     skills: { cry: { cd: 0, active: 0 }, wall: { cd: 0, active: 0 } },
     popups: [],
     hits: [],
+    gateHits: [],
     target: null,
+    targetGate: null,
+    barrage: null,
+    barrageCd: 3.2,
+    barrageEvent: null,
+    bossSummonCd: 7.5,
+    bossSummonsLeft: level.boss ? 2 : 0,
     phase: 'run',
     finished: false,
     won: false,
@@ -320,6 +399,7 @@ export function squadDps(s: RunState, foe: Foe): number {
     d *= 10 / (10 + SOLDIER_STATS.def * foe.defMul);
   } else {
     if (s.squad.heroId === 'ranger') d *= 1.25;
+    if (s.squad.heroId === 'engineer') d *= 1.3;
     if (hasPerk(s.squad, 'barrel_breaker')) d *= 1.4;
   }
   if (s.phase === 'finale' || foe.big) {
@@ -327,7 +407,18 @@ export function squadDps(s: RunState, foe: Foe): number {
     if (hasPerk(s.squad, 'finale_fury')) d *= 1.25;
   }
   if (s.skills.cry.active > 0) {
-    d *= s.squad.heroId === 'ranger' ? 1.65 : s.squad.heroId === 'charioteer' ? 1.5 : 1.4;
+    d *= s.squad.heroId === 'engineer' ? 1.75 : s.squad.heroId === 'ranger' ? 1.65 : s.squad.heroId === 'charioteer' ? 1.5 : 1.4;
+  }
+  return d;
+}
+
+/** Damage per second the squad deals when shooting a chargeable gate. */
+export function gateDps(s: RunState): number {
+  let d = s.squad.count * SOLDIER_STATS.atk * weaponAt(s.squad.atkTier).mul * (s.squad.fireRate ?? 1) * DPS_SCALE * SQUAD_DPS_BONUS;
+  if (s.squad.heroId === 'engineer') d *= 1.3;
+  if (hasPerk(s.squad, 'gate_sniper')) d *= 1.6;
+  if (s.skills.cry.active > 0) {
+    d *= s.squad.heroId === 'engineer' ? 1.75 : s.squad.heroId === 'ranger' ? 1.65 : s.squad.heroId === 'charioteer' ? 1.5 : 1.4;
   }
   return d;
 }
@@ -363,8 +454,8 @@ function damageSquad(s: RunState, dmg: number): void {
 }
 
 /** Auto-fire picks the nearest target ahead in your lane, preferring targets directly in your lane over off-lane ones. */
-function nearestTarget(s: RunState): Foe | null {
-  const maxRange = FIRE_RANGE + (s.squad.heroId === 'ranger' ? 14 : 0) + (hasPerk(s.squad, 'long_shot') ? 15 : 0);
+function nearestTarget(s: RunState): { foe: Foe | null; score: number } {
+  const maxRange = FIRE_RANGE + (s.squad.heroId === 'ranger' ? 10 : 0) + (hasPerk(s.squad, 'long_shot') ? 10 : 0);
   let best: Foe | null = null;
   let bestScore = Infinity;
   for (const f of allFoes(s)) {
@@ -380,7 +471,27 @@ function nearestTarget(s: RunState): Foe | null {
       best = f;
     }
   }
-  return best;
+  return { foe: best, score: bestScore };
+}
+
+function nearestChargeGate(s: RunState): { gate: Gate | null; score: number } {
+  const maxRange = FIRE_RANGE + (s.squad.heroId === 'ranger' ? 10 : 0) + (hasPerk(s.squad, 'long_shot') ? 10 : 0);
+  let best: Gate | null = null;
+  let bestScore = Infinity;
+  for (const g of s.level.gates) {
+    if (g.done || !g.chargeable) continue;
+    if (g.kind !== 'sub' && g.value >= (g.maxValue ?? 99)) continue;
+    const d = g.z - s.z;
+    if (d <= 0 || d > maxRange) continue;
+    const dx = Math.abs(LANES[g.lane] - s.x);
+    if (dx > FIRE_WIDTH) continue;
+    const score = d + (dx > LANE_HALF ? 100 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      best = g;
+    }
+  }
+  return { gate: best, score: bestScore };
 }
 
 /** Spoils for beating a foe group before the finale. */
@@ -425,6 +536,8 @@ function collectReward(s: RunState, barrel: Foe): void {
     if (a.delta > 0) s.popups.push({ text: `+${a.delta} soldiers`, good: true, kind: 'pickup' });
     if (a.capped) s.popups.push({ text: 'Legion full', good: false, kind: 'full' });
   }
+  const bonusAegis = (s.squad.heroId === 'engineer' ? 3 : 0) + (hasPerk(s.squad, 'war_chest') ? 4 : 0);
+  if (bonusAegis > 0) s.shield += bonusAegis * SOLDIER_STATS.hp;
 }
 
 export function advanceRun(s: RunState, dt: number, targetX: number, steerScale = 1): void {
@@ -436,6 +549,8 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
   s.x += Math.max(-maxStep, Math.min(maxStep, tx - s.x));
   s.popups = [];
   s.hits = [];
+  s.gateHits = [];
+  s.barrageEvent = null;
 
   const hold = s.level.mode === 'hold';
   if (s.phase === 'run') {
@@ -475,40 +590,116 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
     }
   }
   // En-route foes walk toward the squad; the ones that reach it in its lane crash into it.
-  for (const f of s.level.foes) if (f.alive && !f.reward) f.z -= (FOE_SPEED + (hold ? HOLD_CHARGE : 0)) * dt;
+  for (const f of s.level.foes) {
+    if (f.alive && !f.reward) {
+      f.z -= (FOE_SPEED + (hold ? HOLD_CHARGE : 0)) * archetypeMods(f.archetype).speedMul * dt;
+    }
+  }
   for (const f of s.level.foes) {
     if (!f.alive || f.reward || f.z > s.z) continue;
     f.alive = false;
     if (Math.abs(LANES[f.lane] - s.x) <= LANE_HALF) {
       const before = s.squad.count;
-      const crashMul = (s.squad.heroId === 'vanguard' ? 0.8 : 1) * incomingMitigation(s);
+      const crashMul = (s.squad.heroId === 'vanguard' ? 0.8 : 1) * archetypeMods(f.archetype).crashMul * incomingMitigation(s);
       damageSquad(s, f.hp * 0.6 * DEF_FACTOR(s.squad.defTier) * crashMul);
       const lost = before - s.squad.count;
       if (lost > 0) s.popups.push({ text: `-${lost} crashed`, good: false, kind: 'crash' });
     }
   }
 
-  // Squad fires at the nearest foe in its lane; foes in range shoot back.
-  s.target = nearestTarget(s);
-  if (s.target) {
-    const dmg = Math.min(s.target.hp, squadDps(s, s.target) * dt);
-    s.target.hp -= dmg;
-    s.hits.push({ foe: s.target, dmg });
-    if (s.target.hp <= 0) {
-      s.target.alive = false;
-      if (s.target.reward) collectReward(s, s.target);
-      else collectSpoils(s, s.target);
+  // Squad fires at the nearest foe or chargeable gate in its lane; foes in range shoot back.
+  const bestFoe = nearestTarget(s);
+  const bestGate = nearestChargeGate(s);
+  if (bestGate.gate && bestGate.score < bestFoe.score) {
+    s.target = null;
+    s.targetGate = bestGate.gate;
+    const g = bestGate.gate;
+    const dmg = gateDps(s) * dt;
+    g.chargeAcc = (g.chargeAcc ?? 0) + dmg;
+    let flipped = false;
+    while (g.chargeAcc >= GATE_CHARGE_HP) {
+      g.chargeAcc -= GATE_CHARGE_HP;
+      if (g.kind === 'sub') {
+        g.value -= 1;
+        if (g.value <= 0) {
+          g.kind = 'add';
+          g.value = 1;
+          flipped = true;
+          s.popups.push({ text: 'Gate flipped!', good: true, kind: 'pickup' });
+        }
+      } else if (g.value < (g.maxValue ?? 99)) {
+        g.value += 1;
+      }
+    }
+    s.gateHits.push({ gate: g, dmg, flipped });
+  } else {
+    s.targetGate = null;
+    s.target = bestFoe.foe;
+    if (s.target) {
+      const dmg = Math.min(s.target.hp, squadDps(s, s.target) * dt);
+      s.target.hp -= dmg;
+      s.hits.push({ foe: s.target, dmg });
+      if (s.target.hp <= 0) {
+        s.target.alive = false;
+        if (s.target.reward) collectReward(s, s.target);
+        else collectSpoils(s, s.target);
+      }
     }
   }
   let incoming = 0;
   for (const f of allFoes(s)) {
     if (!f.alive || f.reward) continue;
     const d = f.z - s.z;
-    if (d < 0 || d > FOE_RANGE) continue;
+    const range = FOE_RANGE + archetypeMods(f.archetype).rangeBonus;
+    if (d < 0 || d > range) continue;
     if (Math.abs(LANES[f.lane] - s.x) > FOE_WIDTH) continue;
     incoming += foeDps(s, f) * dt;
   }
   if (incoming > 0) damageSquad(s, incoming);
+
+  // Active finale: telegraphed lane barrages and (for bosses) periodic raider reinforcements.
+  if (s.phase === 'finale' && s.level.finale.some((f) => f.alive)) {
+    if (s.barrage) {
+      s.barrage.timer -= dt;
+      if (s.barrage.timer <= 0) {
+        const hit = s.barrage.lanes.some((l) => Math.abs(LANES[l] - s.x) <= LANE_HALF);
+        if (hit) {
+          const before = s.squad.count;
+          const burstDmg = (8 + s.level.battle * 3) * SOLDIER_STATS.hp * 0.45 * DEF_FACTOR(s.squad.defTier) * incomingMitigation(s);
+          damageSquad(s, burstDmg);
+          const lost = before - s.squad.count;
+          if (lost > 0) s.popups.push({ text: `-${lost} barrage`, good: false, kind: 'crash' });
+          else s.popups.push({ text: 'Barrage blocked', good: true, kind: 'pickup' });
+          s.barrageEvent = 'hit';
+        } else {
+          s.barrageEvent = 'dodged';
+        }
+        s.barrage = null;
+      }
+    } else {
+      s.barrageCd -= dt;
+      if (s.barrageCd <= 0) {
+        const seedIdx = Math.floor(s.t * 100) + s.level.battle * 13;
+        const safeLane = Math.abs(seedIdx) % 3;
+        const allLanes = [0, 1, 2].filter((l) => l !== safeLane);
+        const lanes = s.level.boss ? allLanes : [allLanes[Math.abs(seedIdx >> 2) % allLanes.length]];
+        s.barrage = { lanes, timer: 1.65, duration: 1.65 };
+        s.barrageEvent = 'warn';
+        s.barrageCd = s.level.boss ? 4.4 : 5.6;
+      }
+    }
+    if (s.level.boss && s.bossSummonsLeft > 0) {
+      s.bossSummonCd -= dt;
+      if (s.bossSummonCd <= 0) {
+        const lane = (Math.floor(s.t * 10) + s.bossSummonsLeft) % 3;
+        s.level.foes.push(makeFoe(s.z + 24, lane, 4 + s.level.battle, Math.floor((s.level.battle - 1) / 2), false, 'raider'));
+        s.bossSummonsLeft -= 1;
+        s.bossSummonCd = 8.5;
+      }
+    }
+  } else {
+    s.barrage = null;
+  }
 
   const cdRate = hasPerk(s.squad, 'quick_orders') ? 1.25 : 1;
   for (const id of ['cry', 'wall'] as SkillId[]) {
@@ -536,9 +727,25 @@ export function greedyLane(s: RunState, rowZ: number): number {
   return options.sort((a, b) => b.score - a.score)[0].lane;
 }
 
+/** Lane choice policy that weighs gates and nearby gear/weapon barrels. */
+export function barrelAwareLane(s: RunState, rowZ: number): number {
+  const options = [0, 1, 2].map((lane) => {
+    const g = s.level.gates.find((x) => x.z === rowZ && x.lane === lane);
+    let score = g ? applyGate(s.squad.count, g, s.squad.cap).delta : 0;
+    const barrel = s.level.foes.find((f) => f.alive && f.reward && f.lane === lane && f.z > s.z && f.z < rowZ + 22);
+    if (barrel?.reward) {
+      if (barrel.reward.kind === 'atk' || barrel.reward.kind === 'def') score += 18;
+      else if (barrel.reward.kind === 'rapid' || barrel.reward.kind === 'shield') score += 12;
+      else score += 6;
+    }
+    return { lane, score };
+  });
+  return options.sort((a, b) => b.score - a.score)[0].lane;
+}
+
 export type LanePicker = (s: RunState, rowZ: number) => number;
 
-/** Headless play: pick lanes per gate row, auto-use skills, steer to the middle in the finale. */
+/** Headless play: pick lanes per gate row, auto-use skills, steer to the weakest group in the finale and dodge barrages. */
 export function simulateRun(level: Level, squad: Squad, pick: LanePicker, useSkills = true): RunState {
   const s = startRun(level, squad);
   let lastRow: Gate | null = null;
@@ -559,7 +766,14 @@ export function simulateRun(level: Level, squad: Squad, pick: LanePicker, useSki
     if (s.phase === 'finale') {
       // Face the weakest remaining group (most shots, least incoming fire from the others).
       const alive = s.level.finale.filter((f) => f.alive).sort((a, b) => a.hp - b.hp)[0];
-      aim = alive ? LANES[alive.lane] : 0;
+      let targetLane = alive ? alive.lane : 1;
+      if (s.barrage && s.barrage.lanes.includes(targetLane)) {
+        const safe = [0, 1, 2].filter((l) => !s.barrage!.lanes.includes(l));
+        if (safe.length > 0) {
+          targetLane = safe.sort((a, b) => Math.abs(LANES[a] - s.x) - Math.abs(LANES[b] - s.x))[0];
+        }
+      }
+      aim = LANES[targetLane];
     }
     advanceRun(s, 1 / 30, aim);
   }

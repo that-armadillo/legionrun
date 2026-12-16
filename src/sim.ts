@@ -9,24 +9,26 @@ export const SOLDIER_STATS = { label: 'Soldier', hp: 30, atk: 7, def: 3, color: 
 export const DPS_SCALE = 0.3;
 export const TIER_STEP = 0.25;
 
-export type ProjStyle = 'javelin' | 'arrow' | 'bolt' | 'bullet';
+export type ProjStyle = 'stone' | 'javelin' | 'arrow' | 'bolt';
 export interface Weapon {
   name: string;
+  unitName: string;
+  desc: string;
   /** Damage multiplier of the whole squad. */
   mul: number;
   proj: ProjStyle;
 }
-/** Weapon upgrades found in barrels. The index is the squad's attack tier. */
+/** Weapon & troop rank upgrades found in barrels (Ancient Era progression). */
 export const WEAPONS: Weapon[] = [
-  { name: 'Spears', mul: 1, proj: 'javelin' },
-  { name: 'Javelins', mul: 1.3, proj: 'javelin' },
-  { name: 'Longbows', mul: 1.65, proj: 'arrow' },
-  { name: 'Crossbows', mul: 2.1, proj: 'bolt' },
-  { name: 'Rifles', mul: 2.7, proj: 'bullet' },
+  { name: 'Sling', unitName: 'Levy Slingers', desc: 'Light skirmishers hurling stones', mul: 1, proj: 'stone' },
+  { name: 'Spears', unitName: 'Militia Spearmen', desc: 'Wooden shields and long spears', mul: 1.3, proj: 'javelin' },
+  { name: 'Pila', unitName: 'Legionaries', desc: 'Tower shields and iron-tipped javelins', mul: 1.65, proj: 'javelin' },
+  { name: 'Composite Bows', unitName: 'Imperial Archers', desc: 'Gilded breastplates and arcing arrows', mul: 2.1, proj: 'arrow' },
+  { name: 'Scorpion Bolts', unitName: 'Spartan Elite', desc: 'Crested bronze helms and heavy bolts', mul: 2.7, proj: 'bolt' },
 ];
 export const weaponAt = (tier: number): Weapon => WEAPONS[Math.max(0, Math.min(WEAPONS.length - 1, tier))];
 
-export type HeroId = 'vanguard' | 'ranger' | 'charioteer';
+export type HeroId = 'vanguard' | 'ranger' | 'charioteer' | 'engineer';
 
 export interface Hero {
   id: HeroId;
@@ -35,6 +37,8 @@ export interface Hero {
   color: string;
   passive: string;
   startSummary: string;
+  unlockable?: boolean;
+  unlockHint?: string;
   /** Customizes Battle Cry (slot 1) or Shield Wall (slot 2). */
   skills: Record<SkillId, { name: string; desc: string; cooldown: number; duration: number }>;
 }
@@ -47,12 +51,23 @@ export type PerkId =
   | 'long_shot'
   | 'fleet_foot'
   | 'gate_bonus'
-  | 'finale_fury';
+  | 'finale_fury'
+  | 'gate_sniper'
+  | 'war_chest';
 
 export interface Perk {
   id: PerkId;
   name: string;
   desc: string;
+  unlockable?: boolean;
+}
+
+export interface RunTotals {
+  battlesWon: number;
+  gatesHit: number;
+  barrelsBroken: number;
+  spoilsGained: number;
+  lost: number;
 }
 
 export const PERKS: Perk[] = [
@@ -60,10 +75,12 @@ export const PERKS: Perk[] = [
   { id: 'spoils_master', name: 'Press Gang', desc: '+20% recruits from beaten foes' },
   { id: 'aegis_start', name: 'Field Barricade', desc: 'Start each battle with +8 Aegis hits' },
   { id: 'quick_orders', name: 'Swift Orders', desc: 'Skills recharge 25% faster' },
-  { id: 'long_shot', name: 'Extended Range', desc: '+15 firing range ahead' },
+  { id: 'long_shot', name: 'Extended Range', desc: '+10 firing range ahead' },
   { id: 'fleet_foot', name: 'Outrider Drill', desc: '+25% steering speed' },
   { id: 'gate_bonus', name: "Recruiter's Standard", desc: '+25% soldiers from + gates (+10 cap)' },
   { id: 'finale_fury', name: 'Last Stand', desc: '+25% damage during the Finale' },
+  { id: 'gate_sniper', name: 'Gate Breaker', desc: '+60% damage to chargeable gates', unlockable: true },
+  { id: 'war_chest', name: 'War Chest', desc: 'Breaking any barrel grants +4 Aegis', unlockable: true },
 ];
 
 export const perkById = (id: PerkId): Perk => PERKS.find((p) => p.id === id) ?? PERKS[0];
@@ -83,7 +100,7 @@ export interface Squad {
 }
 
 export const BASE_CAP = 120;
-export const CAP_PER_BATTLE = 40;
+export const CAP_PER_BATTLE = 60;
 export const START_UNITS = 12;
 
 export function newSquad(battle = 1): Squad {
@@ -101,6 +118,9 @@ export function createHeroSquad(heroId: HeroId, battle = 1): Squad {
     s.fireRate = 1.1;
   } else if (heroId === 'charioteer') {
     s.count += 4;
+  } else if (heroId === 'engineer') {
+    s.fireRate = 1.15;
+    s.cap += 15;
   }
   return s;
 }
@@ -143,8 +163,8 @@ export const HEROES: Hero[] = [
     name: 'Lyra',
     title: 'Hawkeye Archer',
     color: '#2f7a5a',
-    startSummary: 'Starts w/ Javelins · +10% Rate',
-    passive: '+14 firing range and +25% damage to barrels.',
+    startSummary: 'Starts w/ Spears · +10% Rate',
+    passive: '+10 firing range and +25% damage to barrels.',
     skills: {
       cry: { name: 'Arrow Storm', desc: '+65% damage for 5s', cooldown: 12, duration: 5 },
       wall: SKILLS.wall,
@@ -159,6 +179,20 @@ export const HEROES: Hero[] = [
     passive: '60% spoils from beaten foes; +15% Finale damage.',
     skills: {
       cry: { name: 'Chariot Charge', desc: '+50% dmg & -30% dmg taken', cooldown: 11, duration: 5 },
+      wall: SKILLS.wall,
+    },
+  },
+  {
+    id: 'engineer',
+    name: 'Valeria',
+    title: 'Siege Engineer',
+    color: '#7a4f9a',
+    startSummary: '+15% Rate · +15 Cap',
+    passive: '+30% dmg to barrels & gates; barrels grant +3 Aegis.',
+    unlockable: true,
+    unlockHint: 'Reach Battle 4 or win a campaign',
+    skills: {
+      cry: { name: 'Overclock', desc: '+75% damage for 4.5s', cooldown: 12, duration: 4.5 },
       wall: SKILLS.wall,
     },
   },
