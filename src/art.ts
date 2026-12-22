@@ -2,6 +2,7 @@
 // Everything is drawn once into offscreen canvases and cached.
 import { type Biome, type SceneryKind, BIOMES, ENEMY, INK, PAPER_LIGHT, PLAYER } from './biome';
 import { type FoeArchetype, type RewardKind } from './run';
+import { type WarlordId, WARLORDS } from './warlords';
 
 /** Sprite kinds. Only 'phalanx' (the soldier) is used by the game. */
 type UnitType = 'phalanx';
@@ -397,6 +398,20 @@ function weapon(g: CanvasRenderingContext2D, tier: number, x: number) {
   }
 }
 
+/** Each Warlord's gold headgear, readable at a glance: crown, crossed bar, wings or tower. */
+function warlordHelm(g: CanvasRenderingContext2D, id: WarlordId, bob: number) {
+  const shape: Record<WarlordId, [number, number][]> = {
+    raider: [[30, 39], [34, 28], [40, 36], [46, 28], [50, 39]],
+    ironwall: [[29, 40], [29, 33], [37, 33], [37, 25], [43, 25], [43, 33], [51, 33], [51, 40]],
+    stormbow: [[32, 40], [19, 25], [34, 32], [40, 24], [46, 32], [61, 25], [48, 40]],
+    siege: [[29, 40], [29, 26], [34, 26], [34, 31], [38, 31], [38, 26], [42, 26], [42, 31], [46, 31], [46, 26], [51, 26], [51, 40]],
+  };
+  g.beginPath();
+  for (const [x, y] of shape[id]) g.lineTo(x, y - bob);
+  g.closePath();
+  inked(g, '#e8b94a', 1.8);
+}
+
 /** A cached soldier frame. Player units are seen from behind, enemies from the front. */
 export function soldierSprite(
   _type: UnitType,
@@ -405,11 +420,12 @@ export function soldierSprite(
   frame: number,
   plume = '#d9a441',
   archetype: FoeArchetype = 'soldier',
+  warlord: WarlordId = 'raider',
 ): HTMLCanvasElement {
   const t = Math.max(0, Math.min(4, tier));
   const f = ((frame % FRAMES) + FRAMES) % FRAMES;
   const arch = enemy ? archetype : 'soldier';
-  const key = `${enemy ? 1 : 0}|${t}|${f}|${enemy ? arch : plume}`;
+  const key = `${enemy ? 1 : 0}|${t}|${f}|${enemy ? (arch === 'boss' ? `boss-${warlord}` : arch) : plume}`;
   const hit = spriteCache.get(key);
   if (hit) return hit;
   const [c, g] = make(SPRITE_W, SPRITE_H);
@@ -419,7 +435,7 @@ export function soldierSprite(
       : arch === 'skirmisher'
         ? '#b85d28'
         : arch === 'boss'
-          ? '#8b1e16'
+          ? WARLORDS[warlord].color
           : ENEMY
     : t === 0
       ? '#526494'
@@ -462,7 +478,7 @@ export function soldierSprite(
     g.strokeRect(33, 66 - bob, 14, 11);
   }
   hatch(g, 40, 70 - bob, 4, 14, 3.5, 0.3);
-  if ((enemy && arch === 'shield') || (!enemy && t === 2)) {
+  if ((enemy && (arch === 'shield' || (arch === 'boss' && warlord === 'ironwall'))) || (!enemy && t === 2)) {
     // Tall rectangular tower shield / legionary scutum.
     g.beginPath();
     g.roundRect(16, 56 - bob, 18, 30, 3);
@@ -499,15 +515,7 @@ export function soldierSprite(
     g.quadraticCurveTo(55, 34 - bob, 51, 28 - bob);
     g.stroke();
   } else if (enemy && arch === 'boss') {
-    g.fillStyle = '#e8b94a';
-    g.beginPath();
-    g.moveTo(30, 39 - bob);
-    g.lineTo(34, 28 - bob);
-    g.lineTo(40, 36 - bob);
-    g.lineTo(46, 28 - bob);
-    g.lineTo(50, 39 - bob);
-    g.closePath();
-    inked(g, '#e8b94a', 1.8);
+    warlordHelm(g, warlord, bob);
   }
   if (enemy) {
     g.fillStyle = INK;
@@ -546,8 +554,9 @@ export function drawSoldier(
   lie = 0,
   plume?: string,
   archetype?: FoeArchetype,
+  warlord?: WarlordId,
 ) {
-  const img = soldierSprite(type, enemy, tier, frame, plume, archetype);
+  const img = soldierSprite(type, enemy, tier, frame, plume, archetype, warlord);
   const w = (height * SPRITE_W) / SPRITE_H;
   const feet = (SPRITE_FEET / SPRITE_H) * height;
   g.globalAlpha = alpha;

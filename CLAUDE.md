@@ -22,6 +22,7 @@ The key split is a **pure, deterministic simulation** versus a **monolithic rend
 
 - `src/sim.ts`: shared unit data (types `phalanx`/`archer`/`chariot`, stats, counter multiplier, squad helpers, skills, capacity). No rendering, no randomness.
 - `src/run.ts`: the run simulation. Seeded level generation (`generateLevel(battle, seed)` using `mulberry32`), `startRun`, `advanceRun` (one step of the continuous run: steering, gates, foes, barrels, finale), `activateSkill`, plus bot drivers (`greedyLane`, `smartLane`) and `simulateRun` for headless runs. Keep it free of DOM and `Math.random` so tests and `scripts/balance.ts` stay reproducible.
+- `src/warlords.ts`: data for the four boss Warlords (barrage pattern, summons, ward) and the seeded pick; `advanceRun` reads it.
 - `src/sim.test.ts`: vitest tests for sim and run logic only.
 - `src/main.ts` (~1300 lines): everything impure. Canvas pseudo-3D drawing (ground, scenery, crowds, foes), input (keys, pointer drag), particles/projectiles/floaters, DOM overlays (`#ui`, `#bottom` in `index.html`) for intro/result/reward screens, and the phase flow. It calls into `run.ts` each frame and derives visual effects from sim state (e.g. per-foe damage/flash maps). Render randomness (`Math.random`) lives here, not in the sim.
 - `src/art.ts`: procedural textures and soldier sprites, drawn once into offscreen canvases (2x oversampled). `src/audio.ts`: synthesized SFX via WebAudio, started on first user gesture.

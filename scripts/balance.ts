@@ -3,6 +3,7 @@
 import { CAP_PER_BATTLE, HEROES, PERKS, type Squad, WEAPONS, cloneSquad, createHeroSquad, newSquad } from '../src/sim';
 import { type Mode, barrelAwareLane, generateLevel, greedyLane, mulberry32, simulateRun } from '../src/run';
 import { generateCampaignMap, getAvailableNodes, getCampOptions, getEventForNode, selectMapNode } from '../src/map';
+import { WARLORD_IDS } from '../src/warlords';
 
 function freshSquads() {
   console.log('--- Per-battle win rates (fresh squad) ---');
@@ -66,6 +67,7 @@ function campaign(hard: boolean) {
       const fill = new Array(LAST + 1).fill(0);
       const finale = new Array(LAST + 1).fill(0);
       const rank = new Array(LAST + 1).fill(0);
+      const lordWins = WARLORD_IDS.map(() => 0);
       for (let seed = 1; seed <= N; seed++) {
         const rnd = mulberry32(seed * 77);
         const map = generateCampaignMap(seed);
@@ -90,6 +92,10 @@ function campaign(hard: boolean) {
           fought[b]++;
           fill[b] += sq.count / sq.cap;
           rank[b] += sq.atkTier + 1;
+          // The same army against every Warlord, to compare them fairly.
+          if (b === 5) WARLORD_IDS.forEach((warlord, i) => {
+            if (simulateRun(generateLevel(b, seed, mode, { boss, hard, warlord }), cloneSquad(sq), pick).won) lordWins[i]++;
+          });
           const r = simulateRun(generateLevel(b, seed, mode, { elite, boss, hard }), cloneSquad(sq), pick);
           finale[b] += r.finaleT;
           if (!r.won) break;
@@ -103,6 +109,7 @@ function campaign(hard: boolean) {
       console.log(`${name.padEnd(12)} ${hero.name.padEnd(8)} clear ${Math.round((won[5] / N) * 100)}%  by battle: ${rates.join(' ')}`);
       const avg = (a: number[], digits: number, mul = 1) => a.slice(1, 7).map((v, i) => (fought[i + 1] ? ((v / fought[i + 1]) * mul).toFixed(digits) : '-')).join(' ');
       console.log(`${' '.repeat(22)}b1-6: start fill % ${avg(fill, 0, 100)} · rank ${avg(rank, 1)} · finale s ${avg(finale, 0)}`);
+      console.log(`${' '.repeat(22)}b5 win % by Warlord: ${WARLORD_IDS.map((id, i) => `${id} ${fought[5] ? Math.round((lordWins[i] / fought[5]) * 100) : '-'}`).join(' · ')}`);
     }
   }
 }
