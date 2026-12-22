@@ -3,7 +3,12 @@ import { type ProjStyle } from './sim';
 
 let ac: AudioContext | null = null;
 let noiseBuf: AudioBuffer | null = null;
-let muted = typeof localStorage !== 'undefined' && localStorage.getItem('legionrun.muted') === '1';
+let muted = false;
+try {
+  muted = localStorage.getItem('legionrun.muted') === '1';
+} catch {
+  // storage blocked or absent
+}
 const last: Record<string, number> = {};
 
 function ctx(): AudioContext | null {
@@ -91,6 +96,10 @@ export const sfx = {
   pickup() {
     tone(660, 0.08, 'triangle', 0.07);
     tone(990, 0.12, 'triangle', 0.07, undefined, 0.07);
+  },
+  rankUp() {
+    [392, 523, 659, 784].forEach((f, i) => tone(f, 0.22, 'triangle', 0.08, undefined, i * 0.08));
+    noise(0.2, 'bandpass', 1800, 0.04, 0.24);
   },
   shot(proj: ProjStyle = 'javelin') {
     if (!throttled('shot', 70)) return;

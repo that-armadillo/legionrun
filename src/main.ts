@@ -20,7 +20,7 @@ import {
   generateLevel,
   startRun,
 } from './run';
-import { type CampaignMap, type MapNode, generateCampaignMap, selectMapNode } from './map';
+import { type CampaignMap, type MapNode, generateCampaignMap, getAvailableNodes, selectMapNode } from './map';
 import {
   clearSave,
   loadHeroPref,
@@ -79,6 +79,7 @@ const canvas = document.getElementById('game') as HTMLCanvasElement;
 const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
 const ui = document.getElementById('ui') as HTMLElement;
 const bottom = document.getElementById('bottom') as HTMLElement;
+const guide = document.getElementById('guide') as HTMLElement;
 
 let W = 0;
 let H = 0;
@@ -100,16 +101,20 @@ const emptyTotals = (): RunTotals => ({ battlesWon: 0, gatesHit: 0, barrelsBroke
 // ---------- game state ----------
 const params = new URLSearchParams(location.search);
 const hasBattleOverride = params.has('battle');
-const hasUrlOverride = hasBattleOverride || params.has('seed');
+const urlSeed = params.has('seed') ? Math.max(1, Number(params.get('seed')) || 1) : null;
 const meta = loadMeta();
-const restored = !hasUrlOverride ? loadSave() : null;
+/** ?battle=N is a test jump: it neither reads nor writes the player's save and unlocks. */
+const persist = !hasBattleOverride;
+const saved = persist ? loadSave() : null;
+// A seed link starts that seed, unless it is the run already in progress.
+const restored = saved && (urlSeed === null || saved.runSeed === urlSeed) ? saved : null;
 
 let selectedHero: HeroId = restored?.squad.heroId ?? loadHeroPref();
 if (!meta.unlockedHeroes.includes(selectedHero)) selectedHero = 'vanguard';
 
 let screen: Screen = 'intro';
 let battle = restored ? restored.battle : Math.max(1, Number(params.get('battle')) || 1);
-let runSeed = restored ? restored.runSeed : params.has('seed') ? Math.max(1, Number(params.get('seed')) || 1) : Math.floor(Math.random() * 1e6);
+let runSeed = restored ? restored.runSeed : urlSeed ?? Math.floor(Math.random() * 1e6);
 let squad: Squad = restored ? restored.squad : createHeroSquad(selectedHero, battle);
 let map: CampaignMap | null = hasBattleOverride ? null : restored ? restored.map : generateCampaignMap(runSeed);
 let endless = restored ? restored.endless : hasBattleOverride;
@@ -117,20 +122,27 @@ let hard = restored ? restored.hard : false;
 let totals: RunTotals = restored ? restored.totals : emptyTotals();
 let hasSavedRun = !!restored;
 
-recordProgress(meta, battle, false);
+if (persist) recordProgress(meta, battle, false);
 
-let level: Level = generateLevel(battle, runSeed, modeFor(battle), { hard });
+/** Outside the map (Endless and test jumps) every 5th battle is a Warlord. */
+const isEndlessBoss = () => endless && battle % 5 === 0;
+
+let level: Level = generateLevel(battle, runSeed, modeFor(battle), { hard, boss: isEndlessBoss() });
 let run: RunState = startRun(level, cloneSquad(squad));
 const fx = createFxState();
 
 let targetX = 0;
 let dragging = false;
 let resultAt = 0;
+let screenSince = 0;
 const keys = new Set<string>();
 let now = 0;
 let speed = loadSpeed(SPEEDS, 0.8);
 let paused = false;
 let guideOpen = false;
+/** The guide paused the run itself, so closing it resumes. */
+let pausedByGuide = false;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const perf = { ground: 0, world: 0, crowd: 0, fx: 0 };
 
 const uiState = (): UIStateView => ({
@@ -153,20 +165,32 @@ const uiState = (): UIStateView => ({
   hasSavedRun,
 });
 
+function setScreen(next: Screen) {
+  screen = next;
+  screenSince = now;
+}
+
 function saveProgress() {
+  if (!persist) return;
   writeSave({ battle, runSeed, squad, map, endless, hard, totals });
 }
 
-function prepareBattle(mode: Mode = modeFor(battle), opts?: { elite?: boolean; boss?: boolean }) {
+function prepareBattle(mode: Mode = modeFor(battle), opts: { elite?: boolean; boss?: boolean } = { boss: isEndlessBoss() }) {
   level = generateLevel(battle, runSeed, mode, { ...opts, hard });
   run = startRun(level, cloneSquad(squad));
   resetEffects(fx, run);
-  screen = 'intro';
+  paused = false;
+  resultAt = 0;
+  setScreen('intro');
   showIntro(uiState(), actions);
 }
 
 function startFreshRun(seed = Math.floor(Math.random() * 1e6)) {
-  clearSave();
+  if (persist) {
+    clearSave();
+    // The link's seed is used up; a reload should find the new run, not restart the old seed.
+    if (urlSeed !== null && seed !== urlSeed) history.replaceState(null, '', location.pathname);
+  }
   hasSavedRun = false;
   battle = 1;
   runSeed = seed;
@@ -187,7 +211,7 @@ function startRunPhase() {
   run = startRun(level, cloneSquad(squad));
   targetX = 0;
   resetEffects(fx, run);
-  screen = 'run';
+  setScreen('run');
   paused = false;
   ui.innerHTML = '';
   renderBottomBar(uiState(), actions);
@@ -219,15 +243,15 @@ function setPaused(p: boolean) {
   renderPauseOverlay(uiState(), actions);
 }
 
+// The guide is its own layer, so whatever is underneath stays as it was.
 function closeGuide() {
   if (!guideOpen) return;
   guideOpen = false;
-  if (screen === 'run') {
-    setPaused(false);
-  } else if (screen === 'map') {
-    showMap(uiState(), actions);
-  } else {
-    showIntro(uiState(), actions);
+  guide.innerHTML = '';
+  ui.inert = bottom.inert = false;
+  if (pausedByGuide) {
+    pausedByGuide = false;
+    paused = false;
   }
 }
 
@@ -237,9 +261,16 @@ function openGuide() {
     return;
   }
   guideOpen = true;
-  if (screen === 'run' && !run.finished) paused = true;
-  showHelp(actions, closeGuide);
+  if (screen === 'run' && !run.finished && !paused) {
+    paused = true;
+    pausedByGuide = true;
+  }
+  ui.inert = bottom.inert = true;
+  showHelp(guide, closeGuide);
 }
+guide.addEventListener('click', (e) => {
+  if (e.target === guide) closeGuide();
+});
 
 const actions: UIActions = {
   setUI: (html) => (ui.innerHTML = html),
@@ -261,8 +292,12 @@ const actions: UIActions = {
   startFreshRun,
   resumeSavedRun: () => {
     hasSavedRun = false;
-    if (map && !endless) {
-      screen = 'map';
+    if (map && !endless && getAvailableNodes(map).length === 0) {
+      // Saved right after beating the Warlord: the map has no road left.
+      setScreen('result');
+      showCampaignVictory(uiState(), actions, []);
+    } else if (map && !endless) {
+      setScreen('map');
       showMap(uiState(), actions);
     } else {
       prepareBattle(modeFor(battle));
@@ -272,12 +307,12 @@ const actions: UIActions = {
     if (!map || !selectMapNode(map, node.id)) return;
     battle = node.battle;
     if (node.kind === 'camp') {
-      screen = 'camp';
+      setScreen('camp');
       showCamp(uiState(), actions);
       return;
     }
     if (node.kind === 'event') {
-      screen = 'event';
+      setScreen('event');
       showEvent(uiState(), actions, node.step);
       return;
     }
@@ -285,10 +320,12 @@ const actions: UIActions = {
     prepareBattle(mode, { elite: node.kind === 'elite', boss: node.kind === 'boss' });
     startRunPhase();
   },
-  afterNonCombatNode: () => {
+  afterNonCombatNode: (msg) => {
     battle += 1;
+    const unlocked = persist ? recordProgress(meta, battle, false) : [];
     saveProgress();
-    screen = 'map';
+    setScreen('map');
+    showMap(uiState(), actions, unlocked.length > 0 ? `${msg}<br>Unlocked: ${unlocked.join(' · ')}` : msg);
   },
   afterBattleLoot: (nextSquad: Squad) => {
     squad = nextSquad;
@@ -297,17 +334,17 @@ const actions: UIActions = {
     totals.barrelsBroken += run.stats.barrelsBroken;
     totals.spoilsGained += run.stats.spoilsGained;
     totals.lost += run.lost;
-    const wasBoss = !!level.boss;
-    const unlocked = recordProgress(meta, battle + 1, wasBoss);
+    const wonCampaign = !!level.boss && !endless;
+    const unlocked = persist ? recordProgress(meta, battle + 1, wonCampaign) : [];
     battle += 1;
     saveProgress();
-    if (wasBoss && !endless) {
-      screen = 'result';
+    if (wonCampaign) {
+      setScreen('result');
       showCampaignVictory(uiState(), actions, unlocked);
       return;
     }
     if (map && !endless) {
-      screen = 'map';
+      setScreen('map');
       showMap(uiState(), actions, unlocked.length > 0 ? `Unlocked: ${unlocked.join(' · ')}` : undefined);
       return;
     }
@@ -320,6 +357,8 @@ const actions: UIActions = {
   },
   useSkill,
   setPaused,
+  togglePause: () => setPaused(!paused),
+  toggleMute: () => toggleMute(uiState(), fx),
   openGuide,
   setSpeed: (v) => {
     speed = v;
@@ -332,27 +371,34 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
   keys.clear();
   dragging = false;
+  pausedByGuide = false;
   setPaused(true);
 });
 
 // ---------- input ----------
 window.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
-  keys.add(k);
   sfx.unlock();
+  // Browser shortcuts are not game keys (macOS never sends the keyup of a Cmd combination).
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  keys.add(k);
   if (screen === 'run' && ['arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
   if (e.repeat) return;
   if (k === 'm') toggleMute(uiState(), fx);
   if (k === 'h') {
-    if (screen === 'intro' || screen === 'map' || screen === 'run') openGuide();
+    openGuide();
     return;
   }
-  if (guideOpen && e.key === 'Escape') {
-    closeGuide();
+  if (guideOpen) {
+    if (e.key === 'Escape') closeGuide();
     return;
   }
+  // Enter and Space belong to a focused button or checkbox.
+  const confirmKey = (e.key === 'Enter' || e.key === ' ') && !(e.target instanceof Element && e.target.closest('button, input'));
+  // Keys 1 and 2 are also the skills: ignore presses meant for the fight (or menu) that just ended.
+  if (screen !== 'run' && screen !== 'intro' && !confirmKey && now - screenSince < 0.6) return;
   if (screen === 'intro') {
-    if (e.key === 'Enter' || e.key === ' ') {
+    if (confirmKey) {
       e.preventDefault();
       if (hasSavedRun) actions.resumeSavedRun();
       else startRunPhase();
@@ -365,7 +411,7 @@ window.addEventListener('keydown', (e) => {
     }
   }
   if (screen === 'result') {
-    if (!run.won && (e.key === 'Enter' || e.key === ' ')) {
+    if (!run.won && confirmKey) {
       e.preventDefault();
       (document.getElementById('again') as HTMLButtonElement | null)?.click();
       return;
@@ -375,6 +421,15 @@ window.addEventListener('keydown', (e) => {
       if (btn) btn.click();
       return;
     }
+  }
+  if (screen === 'map' && map) {
+    const node = getAvailableNodes(map).sort((a, b) => a.lane - b.lane)[Number(e.key) - 1];
+    if (node) actions.pickNode(node);
+    return;
+  }
+  if (screen === 'camp' || screen === 'event') {
+    ui.querySelectorAll<HTMLButtonElement>('.loot button')[Number(e.key) - 1]?.click();
+    return;
   }
   if (screen === 'run' && (k === 'p' || e.key === 'Escape')) setPaused(!paused);
   if (screen === 'run') {
@@ -412,7 +467,8 @@ function frame(t: number) {
     let dir = 0;
     if (keys.has('arrowleft') || keys.has('a')) dir -= 1;
     if (keys.has('arrowright') || keys.has('d')) dir += 1;
-    if (dir !== 0 && !paused) targetX = Math.max(-X_LIMIT, Math.min(X_LIMIT, targetX + dir * STEER_SPEED * dt * 1.4));
+    // Aim just past what the fastest squad can cover this frame: full steering speed, no drift on release.
+    if (dir !== 0 && !paused) targetX = Math.max(-X_LIMIT, Math.min(X_LIMIT, run.x + dir * (STEER_SPEED * 1.6 * dt + 0.02)));
     const simDt = paused ? 0 : dt * speed;
     if (!paused) advanceRun(run, simDt, targetX, 1 / speed);
     processSimEvents(vp(), run, fx, simDt, now);
@@ -424,9 +480,9 @@ function frame(t: number) {
         totals.barrelsBroken += run.stats.barrelsBroken;
         totals.spoilsGained += run.stats.spoilsGained;
         totals.lost += run.lost;
-        clearSave();
+        if (persist) clearSave();
       }
-      screen = 'result';
+      setScreen('result');
       showResult(uiState(), actions);
     }
   } else if (screen === 'intro' && run.level.mode === 'march') {
@@ -436,7 +492,7 @@ function frame(t: number) {
 
   const view = vp();
   ctx.save();
-  if (fx.shake > 0 && !paused) {
+  if (fx.shake > 0 && !paused && !reducedMotion.matches) {
     const a = fx.shake * unit(W, H) * 0.012;
     ctx.translate(rand(-a, a), rand(-a, a));
   }
@@ -458,7 +514,7 @@ function frame(t: number) {
   ctx.restore();
   drawFogAndGrade(view);
   drawVignette(view, fx.vignette);
-  drawRunHud(view, run, fx, now);
+  if (screen === 'run' || screen === 'result') drawRunHud(view, run, fx, now);
   drawFloaters(view, fx, now);
   if (screen === 'run' || screen === 'result') updateSkillButtons(bottom, run);
   requestAnimationFrame(frame);
@@ -478,6 +534,7 @@ requestAnimationFrame(frame);
       x: run.x,
       count: run.squad.count,
       cap: run.squad.cap,
+      atkTier: run.squad.atkTier,
       won: run.won,
       finale: run.level.finale.map((f) => foeCount(f)),
       particles: fx.particles.length,
@@ -509,6 +566,10 @@ requestAnimationFrame(frame);
   giveUnits(n: number) {
     run.squad.count = n;
     run.squad.cap = Math.max(run.squad.cap, n * 3);
+  },
+  /** Patch the running squad, e.g. { atkTier: 3, perks: ['barrel_breaker'] }. */
+  setSquad(patch: Partial<Squad>) {
+    Object.assign(run.squad, patch);
   },
   fastForward(seconds: number, aim?: number) {
     if (screen !== 'run') return;

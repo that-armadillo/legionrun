@@ -1,5 +1,5 @@
 // Canvas pseudo-3D rendering: ground, scenery, gates, foes, barrels, crowd, barrages, and HUD.
-import { type UnitType, SOLDIER, SOLDIER_STATS, TIER_STEP, heroById, skillSpec, weaponAt } from './sim';
+import { type UnitType, SOLDIER, SOLDIER_STATS, heroById, skillSpec, weaponAt } from './sim';
 import {
   type Foe,
   type FoeArchetype,
@@ -8,6 +8,8 @@ import {
   type RunState,
   FOE_WIDTH,
   LANES,
+  effectiveGate,
+  squadRange,
   foeCount,
   gateLabel,
   rewardLabel,
@@ -63,7 +65,11 @@ export const unit = (W: number, H: number) => Math.min(W, H);
 export const soldierH = (W: number, H: number) => unit(W, H) * 0.1;
 export const halfW = (W: number, H: number) => Math.min(W * 0.4, H * 0.42);
 export const rand = (a: number, b: number) => a + Math.random() * (b - a);
-export const hash = (n: number) => (Math.imul(n + 1, 2654435761) >>> 0) / 4294967296;
+export const hash = (n: number) => {
+  let h = Math.imul(n + 1, 2654435761);
+  h = Math.imul(h ^ (h >>> 15), 2246822519);
+  return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+};
 
 const F = 16;
 export function proj(W: number, H: number, x: number, d: number) {
@@ -137,7 +143,7 @@ export function groupLayout(f: Foe, count: number, cols: number, spacing: number
 const farFade = (d: number, near: number, far: number) => Math.max(0, Math.min(1, (far - d) / (far - near)));
 
 export function foeTier(f: Foe) {
-  return Math.max(0, Math.round((f.atkMul - 1) / TIER_STEP));
+  return f.tier ?? 0;
 }
 
 export function drawGround(vp: Viewport, run: RunState, now: number) {
@@ -176,6 +182,7 @@ export function drawGround(vp: Viewport, run: RunState, now: number) {
     }
     ctx.drawImage(tex, 0, Math.floor(v) * 2, 512, 2, W / 2 - w / 2, y, w, step + 0.6);
   }
+  drawLandMarks(vp, run, now);
   ctx.strokeStyle = INK;
   ctx.lineCap = 'round';
   if (hold) {
@@ -228,6 +235,23 @@ export function drawGround(vp: Viewport, run: RunState, now: number) {
   }
   ctx.globalAlpha = 1;
 
+  // How far the squad can shoot. It moves out when a new rank brings a longer reach.
+  if (run.phase === 'run' && !run.finished) {
+    const reach = squadRange(run.squad);
+    const a = proj(W, H, -0.97, reach);
+    const z = proj(W, H, 0.97, reach);
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = PLAYER;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([2, 7]);
+    ctx.beginPath();
+    ctx.moveTo(a.sx, a.sy);
+    ctx.lineTo(z.sx, z.sy);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Telegraphed finale barrage hazard strips on the road.
   if (run.barrage && run.phase === 'finale' && !run.finished) {
     const prog = 1 - Math.max(0, run.barrage.timer / run.barrage.duration);
@@ -264,6 +288,43 @@ export function drawGround(vp: Viewport, run: RunState, now: number) {
   }
 }
 
+/** Pen strokes beside the road: grass tufts in march, drifting wave marks under the bridge. */
+function drawLandMarks(vp: Viewport, run: RunState, now: number) {
+  const { ctx, W, H } = vp;
+  const u = unit(W, H);
+  const hold = run.level.mode === 'hold';
+  const gap = hold ? 3.2 : 2.6;
+  const first = hold ? 0 : Math.floor((run.z - 6) / gap);
+  ctx.strokeStyle = hold ? 'rgba(248,241,222,0.75)' : biomeFor(run.level.battle).leafDark;
+  ctx.lineCap = 'round';
+  for (let i = first; i < first + 30; i++) {
+    const d = i * gap - (hold ? 4 : run.z);
+    if (d < -8) continue;
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 2; k++) {
+        const seed = i * 23 + k * 71 + (side > 0 ? 5003 : 0);
+        const drift = hold ? Math.sin(now * 0.9 + seed) * 0.05 : 0;
+        const p = proj(W, H, side * (1.3 + k * 1.1 + hash(seed) * 1.1 + drift), d + hash(seed + 9) * gap);
+        if (p.sx < -20 || p.sx > W + 20) continue;
+        const r = u * (hold ? 0.02 : 0.011) * p.s * (0.7 + hash(seed + 5) * 0.7);
+        ctx.lineWidth = Math.max(1, 2.2 * p.s);
+        ctx.beginPath();
+        if (hold) {
+          ctx.moveTo(p.sx - r * 2, p.sy);
+          ctx.quadraticCurveTo(p.sx - r, p.sy - r, p.sx, p.sy);
+          ctx.quadraticCurveTo(p.sx + r, p.sy + r, p.sx + r * 2, p.sy);
+        } else {
+          for (const lean of [-0.8, 0, 0.8]) {
+            ctx.moveTo(p.sx + lean * r * 0.5, p.sy);
+            ctx.lineTo(p.sx + lean * r * 1.5, p.sy - r * (lean ? 1.3 : 1.8));
+          }
+        }
+        ctx.stroke();
+      }
+    }
+  }
+}
+
 type Drawable = { d: number; draw: () => void };
 
 function drawBridgeMerlon(vp: Viewport, side: number, d: number) {
@@ -287,8 +348,9 @@ function drawTree(vp: Viewport, side: number, i: number, k: number, d: number) {
   const { ctx, W, H } = vp;
   const u = unit(W, H);
   const h1 = hash(i * 7 + k * 31 + (side > 0 ? 5 : 0));
-  const h2 = hash(i * 13 + k * 17 + 3);
-  const h3 = hash(i * 19 + k * 5 + 11);
+  // Each side gets its own scenery, so the road is not a mirror image.
+  const h2 = hash(i * 13 + k * 17 + 3 + (side > 0 ? 4001 : 0));
+  const h3 = hash(i * 19 + k * 5 + 11 + (side > 0 ? 7019 : 0));
   const p = proj(W, H, side * (1.42 + k * 0.55 + h1 * 0.35), d + (h2 - 0.5) * 3);
   const size = u * 0.21 * p.s * (0.8 + h3 * 0.5);
   if (p.sx + size / 2 < 0 || p.sx - size / 2 > W) return;
@@ -391,10 +453,14 @@ function drawFoe(vp: Viewport, run: RunState, fx: RenderFxView, f: Foe, d: numbe
   ctx.fillRect(p.sx - bw / 2 - 1.5, by - 1.5, bw + 3, bh + 3);
   ctx.fillStyle = ENEMY;
   ctx.fillRect(p.sx - bw / 2, by, bw * Math.max(0, f.hp / f.maxHp), bh);
-  text(ctx, String(n), p.sx, by + bh + h * p.s * 0.2, Math.max(12, h * p.s * 0.3), INK);
+  // Far away the text stops shrinking, so place it by its own size instead of the group's.
+  const countFs = Math.max(12, h * p.s * 0.3);
+  const countY = by + bh + 2 + countFs * 0.55;
+  text(ctx, String(n), p.sx, countY, countFs, INK);
   const tag = f.archetype ? ARCH_TAG[f.archetype] : undefined;
   if (tag && (f.big || d < 65)) {
-    text(ctx, tag, p.sx, by + bh + h * p.s * 0.46, Math.max(9, h * p.s * 0.19), f.archetype === 'boss' ? '#8b1e16' : '#5a5346');
+    const tagFs = Math.max(9, h * p.s * 0.19);
+    text(ctx, tag, p.sx, countY + countFs * 0.5 + tagFs * 0.6, tagFs, f.archetype === 'boss' ? '#8b1e16' : '#5a5346');
   }
   ctx.globalAlpha = 1;
 }
@@ -526,7 +592,7 @@ function drawGate(vp: Viewport, run: RunState, fx: RenderFxView, g: Gate, d: num
     }
   }
   ctx.globalAlpha = 1;
-  text(ctx, gateLabel(g), (l.sx + r.sx) / 2, top + ch * 0.56, Math.min(h * 0.44, w * 0.36), g.done ? '#ccc' : '#fff4d6');
+  text(ctx, gateLabel(effectiveGate(g, run.squad)), (l.sx + r.sx) / 2, top + ch * 0.56, Math.min(h * 0.44, w * 0.36), g.done ? '#ccc' : '#fff4d6');
 }
 
 export function drawWorld(vp: Viewport, run: RunState, fx: RenderFxView, now: number) {
@@ -623,7 +689,8 @@ export function drawCrowd(vp: Viewport, run: RunState, fx: RenderFxView, now: nu
   drawCommanderBanner(ctx, front.sx, front.sy - sh * 0.15, sh * front.s * 0.9, plume, now);
 
   const lead = proj(W, H, run.x, 1.2);
-  const top = lead.sy - sh * 1.35;
+  // Above the commander's flag, so the count never covers it.
+  const top = lead.sy - sh * 1.85;
   const shieldHits = Math.ceil(run.shield / SOLDIER_STATS.hp - 1e-9);
   panel(ctx, lead.sx - u * 0.06, top - u * 0.03, u * 0.12, u * 0.06);
   text(ctx, String(sum), lead.sx, top, u * 0.045 * (1 + fx.crowdPop * 0.25), sum >= run.squad.cap ? '#8a5a10' : INK);
@@ -830,6 +897,17 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
       text(ctx, `${sp.name.toUpperCase()} ${active.toFixed(1)}s`, px + panelW / 2, buffY + pillH / 2, Math.max(10, subFs * 0.85), fg);
       buffY += pillH + 5;
     }
+  }
+
+  if (run.fury > 0) {
+    const pillH = Math.max(18, rowH * 0.72);
+    roundRect(ctx, px, buffY, panelW, pillH, 4);
+    ctx.fillStyle = '#d2e7d6';
+    ctx.fill();
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    text(ctx, `DODGE BONUS ${run.fury.toFixed(1)}s`, px + panelW / 2, buffY + pillH / 2, Math.max(10, subFs * 0.85), '#255a34');
   }
 
   let left = 0;

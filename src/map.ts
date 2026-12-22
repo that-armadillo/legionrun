@@ -106,7 +106,7 @@ export function getCampOptions(squad: Squad, battle: number): CampOption[] {
     canUpgradeWeapon
       ? {
           label: `Field Forge: ${weaponAt(tier + 1).name}`,
-          desc: 'Upgrade weapon tier & +1 Armour',
+          desc: `${weaponAt(tier + 1).unitName}: ${weaponAt(tier + 1).trait.desc}. Also +1 Armour`,
           apply: (s) => {
             s.cap += CAP_PER_BATTLE;
             s.atkTier = Math.min(WEAPONS.length - 1, s.atkTier + 1);
@@ -191,7 +191,7 @@ export function getEventForNode(seed: number, step: number, squad: Squad): GameE
         },
         {
           label: 'Buy their weapons',
-          desc: squad.atkTier < WEAPONS.length - 1 ? `Upgrade to ${weaponAt(squad.atkTier + 1).name}` : '+20% fire rate',
+          desc: squad.atkTier < WEAPONS.length - 1 ? `${weaponAt(squad.atkTier + 1).unitName}: ${weaponAt(squad.atkTier + 1).trait.desc}` : '+20% fire rate',
           apply: (s) => {
             s.cap += CAP_PER_BATTLE;
             if (s.atkTier < WEAPONS.length - 1) {

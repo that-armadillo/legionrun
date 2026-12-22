@@ -221,9 +221,10 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
 
   const lead = proj(W, H, run.x, 1.2);
   for (const p of run.popups) {
-    const size = u * 0.04;
+    const rank = p.kind === 'rank';
+    const size = u * (rank ? 0.05 : 0.04);
     const slot = Math.min(4, fx.floaters.filter((f) => f.stack && now - f.born < 1.1).length);
-    fx.floaters.push({ text: p.text, color: p.good ? '#2d6a3a' : '#b8322e', born: now, x: lead.sx, y: lead.sy - sh * 1.9 - slot * size * 1.35, life: 1.8, size, stack: true });
+    fx.floaters.push({ text: p.text, color: p.good ? '#2d6a3a' : '#b8322e', born: now, x: rank ? W / 2 : lead.sx, y: lead.sy - sh * (rank ? 3.6 : 2.45) - slot * size * 1.35, life: rank ? 2.6 : 1.8, size, stack: true });
     if (p.kind === 'gate') {
       if (p.good) {
         sfx.gateGood();
@@ -237,6 +238,16 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
         fx.shake = Math.max(fx.shake, 0.35);
         fx.vignette = Math.max(fx.vignette, 0.25);
       }
+    } else if (rank) {
+      // A new kind of soldier: the biggest upgrade in a run gets the biggest moment.
+      sfx.rankUp();
+      fx.crowdPop = 1.6;
+      fx.shake = Math.max(fx.shake, 0.3);
+      const color = '#e8b94a';
+      for (const [life, r] of [[0.6, 0.3], [0.9, 0.5]]) {
+        fx.particles.push({ kind: 'ring', x: lead.sx, y: lead.sy - u * 0.05, vx: 0, vy: 0, g: 0, life, max: life, size: u * r, color });
+      }
+      burst(fx, lead.sx, lead.sy - sh, color, 40, 420);
     } else if (p.kind === 'pickup') {
       sfx.pickup();
       burst(fx, lead.sx, lead.sy - sh, '#d99a1c', 22, 300);
@@ -247,6 +258,19 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
       burst(fx, lead.sx, lead.sy - u * 0.05, '#b8322e', 24, 380);
     }
   }
+
+  // Siege Bolts: the blast covers every lane, so draw it across the road.
+  for (const b of run.blasts) {
+    const p = proj(W, H, 0, b.z - run.z);
+    fx.particles.push({ kind: 'ring', x: p.sx, y: p.sy, vx: 0, vy: 0, g: 0, life: 0.5, max: 0.5, size: halfW(W, H) * p.s * 1.1, color: '#e8a04a' });
+    const at = proj(W, H, LANES[b.lane], b.z - run.z);
+    burst(fx, at.sx, at.sy - sh * at.s * 0.5, '#e8703a', 24, 420 * Math.max(0.6, at.s));
+    fx.shake = Math.max(fx.shake, 0.4);
+  }
+  run.blasts = [];
+
+  // Pierce and Arrow Rain: send part of the shots at the groups that take the extra hits.
+  const alsoHit = run.hits.map((h) => h.foe).filter((f) => f !== run.target && f.alive);
 
   // Gate hit feedback.
   for (const gh of run.gateHits) {
@@ -271,7 +295,7 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
         dur,
         type,
         fromFoe: null,
-        toFoe: run.target,
+        toFoe: alsoHit.length > 0 && Math.random() < 0.4 ? alsoHit[Math.floor(Math.random() * alsoHit.length)] : run.target,
         toGate: run.targetGate,
         arc: type === 'arrow' ? 0.1 : type === 'stone' ? 0.06 : type === 'javelin' ? 0.035 : 0.02,
         jx: src.x - run.x,
@@ -413,6 +437,7 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
 export function updateParticles(fx: FxState, dt: number) {
   for (const p of fx.particles) {
     p.life -= dt;
+    if (p.wz !== undefined) continue; // corpses and decals: drawn from their age
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.vy += p.g * dt;

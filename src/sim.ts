@@ -16,16 +16,24 @@ export interface Weapon {
   desc: string;
   /** Damage multiplier of the whole squad. */
   mul: number;
+  /** How far ahead the squad can shoot. */
+  range: number;
+  /** What this rank adds. Ranks keep the traits of the ranks below them. */
+  trait: { name: string; short: string; desc: string };
   proj: ProjStyle;
 }
 /** Weapon & troop rank upgrades found in barrels (Ancient Era progression). */
 export const WEAPONS: Weapon[] = [
-  { name: 'Sling', unitName: 'Levy Slingers', desc: 'Light skirmishers hurling stones', mul: 1, proj: 'stone' },
-  { name: 'Spears', unitName: 'Militia Spearmen', desc: 'Wooden shields and long spears', mul: 1.3, proj: 'javelin' },
-  { name: 'Pila', unitName: 'Legionaries', desc: 'Tower shields and iron-tipped javelins', mul: 1.65, proj: 'javelin' },
-  { name: 'Composite Bows', unitName: 'Imperial Archers', desc: 'Gilded breastplates and arcing arrows', mul: 2.1, proj: 'arrow' },
-  { name: 'Scorpion Bolts', unitName: 'Spartan Elite', desc: 'Crested bronze helms and heavy bolts', mul: 2.7, proj: 'bolt' },
+  { name: 'Sling', unitName: 'Levy Slingers', desc: 'Light skirmishers hurling stones', mul: 1, range: 22, proj: 'stone', trait: { name: 'Levy', short: 'basic troops', desc: 'No special trait' } },
+  { name: 'Spears', unitName: 'Militia Spearmen', desc: 'Wooden shields and long spears', mul: 1.3, range: 24, proj: 'javelin', trait: { name: 'Brace', short: 'halves crashes', desc: 'Crashing foes hurt half as much' } },
+  { name: 'Pila', unitName: 'Legionaries', desc: 'Tower shields and iron-tipped javelins', mul: 1.65, range: 26, proj: 'javelin', trait: { name: 'Pierce', short: 'hits 2 in line', desc: 'Shots also hit the next group in the lane for 50% damage' } },
+  { name: 'Composite Bows', unitName: 'Imperial Archers', desc: 'Gilded breastplates and arcing arrows', mul: 2.1, range: 30, proj: 'arrow', trait: { name: 'Arrow Rain', short: 'hits all lanes', desc: 'Also hits the nearest group in every other lane for 25% damage' } },
+  { name: 'Scorpion Bolts', unitName: 'Spartan Elite', desc: 'Crested bronze helms and heavy bolts', mul: 2.7, range: 32, proj: 'bolt', trait: { name: 'Elite', short: 'ignores armour', desc: 'Ignores enemy armour and takes 20% less damage' } },
 ];
+export const BRACE_TIER = 1;
+export const PIERCE_TIER = 2;
+export const RAIN_TIER = 3;
+export const ELITE_TIER = 4;
 export const weaponAt = (tier: number): Weapon => WEAPONS[Math.max(0, Math.min(WEAPONS.length - 1, tier))];
 
 export type HeroId = 'vanguard' | 'ranger' | 'charioteer' | 'engineer';
@@ -71,16 +79,16 @@ export interface RunTotals {
 }
 
 export const PERKS: Perk[] = [
-  { id: 'barrel_breaker', name: 'Siege Bolts', desc: '+40% damage to barrels' },
-  { id: 'spoils_master', name: 'Press Gang', desc: '+20% recruits from beaten foes' },
-  { id: 'aegis_start', name: 'Field Barricade', desc: 'Start each battle with +8 Aegis hits' },
-  { id: 'quick_orders', name: 'Swift Orders', desc: 'Skills recharge 25% faster' },
-  { id: 'long_shot', name: 'Extended Range', desc: '+10 firing range ahead' },
-  { id: 'fleet_foot', name: 'Outrider Drill', desc: '+25% steering speed' },
-  { id: 'gate_bonus', name: "Recruiter's Standard", desc: '+25% soldiers from + gates (+10 cap)' },
-  { id: 'finale_fury', name: 'Last Stand', desc: '+25% damage during the Finale' },
-  { id: 'gate_sniper', name: 'Gate Breaker', desc: '+60% damage to chargeable gates', unlockable: true },
-  { id: 'war_chest', name: 'War Chest', desc: 'Breaking any barrel grants +4 Aegis', unlockable: true },
+  { id: 'barrel_breaker', name: 'Siege Bolts', desc: 'Double damage to barrels; broken barrels explode and hurt nearby foes' },
+  { id: 'spoils_master', name: 'Press Gang', desc: '+30% recruits from beaten foes; recruits past your cap become Aegis' },
+  { id: 'aegis_start', name: 'Field Barricade', desc: 'Gain Aegis worth 9% of your legion at the start of a battle and again at the finale' },
+  { id: 'quick_orders', name: 'Swift Orders', desc: 'Skills recharge 30% faster' },
+  { id: 'long_shot', name: 'Extended Range', desc: '+8 firing range and +12% damage' },
+  { id: 'fleet_foot', name: 'Outrider Drill', desc: '+35% steering speed; dodging a barrage gives +50% damage for 4s' },
+  { id: 'gate_bonus', name: "Recruiter's Standard", desc: '+30% soldiers from + gates (+20 cap)' },
+  { id: 'finale_fury', name: 'Last Stand', desc: '+20% damage during the Finale' },
+  { id: 'gate_sniper', name: 'Gate Breaker', desc: 'Every red gate can be shot positive, and charges 60% faster', unlockable: true },
+  { id: 'war_chest', name: 'War Chest', desc: 'Breaking any barrel grants +6 Aegis', unlockable: true },
 ];
 
 export const perkById = (id: PerkId): Perk => PERKS.find((p) => p.id === id) ?? PERKS[0];
@@ -100,7 +108,7 @@ export interface Squad {
 }
 
 export const BASE_CAP = 120;
-export const CAP_PER_BATTLE = 60;
+export const CAP_PER_BATTLE = 100;
 export const START_UNITS = 12;
 
 export function newSquad(battle = 1): Squad {
@@ -112,15 +120,15 @@ export function createHeroSquad(heroId: HeroId, battle = 1): Squad {
   s.heroId = heroId;
   if (heroId === 'vanguard') {
     s.defTier += 1;
-    s.cap += 30;
+    s.cap += 60;
   } else if (heroId === 'ranger') {
     s.atkTier = 1;
-    s.fireRate = 1.1;
+    s.cap -= 10;
   } else if (heroId === 'charioteer') {
-    s.count += 4;
+    s.count += 12;
   } else if (heroId === 'engineer') {
-    s.fireRate = 1.15;
-    s.cap += 15;
+    s.fireRate = 1.3;
+    s.cap += 25;
   }
   return s;
 }
@@ -151,7 +159,7 @@ export const HEROES: Hero[] = [
     name: 'Marcus',
     title: 'Phalanx Bulwark',
     color: '#3b6ea5',
-    startSummary: '+1 Armour · +30 Cap',
+    startSummary: '+1 Armour · +60 Cap',
     passive: 'Start each battle with +8 Aegis hits; -20% crash damage.',
     skills: {
       cry: SKILLS.cry,
@@ -163,10 +171,10 @@ export const HEROES: Hero[] = [
     name: 'Lyra',
     title: 'Hawkeye Archer',
     color: '#2f7a5a',
-    startSummary: 'Starts w/ Spears · +10% Rate',
-    passive: '+10 firing range and +25% damage to barrels.',
+    startSummary: 'Starts as Spearmen · -10 Cap',
+    passive: '+3 firing range and +15% damage to barrels.',
     skills: {
-      cry: { name: 'Arrow Storm', desc: '+65% damage for 5s', cooldown: 12, duration: 5 },
+      cry: { name: 'Arrow Storm', desc: '+30% damage for 7s', cooldown: 12, duration: 7 },
       wall: SKILLS.wall,
     },
   },
@@ -175,8 +183,8 @@ export const HEROES: Hero[] = [
     name: 'Darius',
     title: 'Chariot Outrider',
     color: '#b85c2a',
-    startSummary: '+4 Soldiers · +25% Steer',
-    passive: '60% spoils from beaten foes; +15% Finale damage.',
+    startSummary: '+12 Soldiers · +25% Steer',
+    passive: '60% spoils from beaten foes; +25% Finale damage.',
     skills: {
       cry: { name: 'Chariot Charge', desc: '+50% dmg & -30% dmg taken', cooldown: 11, duration: 5 },
       wall: SKILLS.wall,
@@ -187,7 +195,7 @@ export const HEROES: Hero[] = [
     name: 'Valeria',
     title: 'Siege Engineer',
     color: '#7a4f9a',
-    startSummary: '+15% Rate · +15 Cap',
+    startSummary: '+30% Rate · +25 Cap',
     passive: '+30% dmg to barrels & gates; barrels grant +3 Aegis.',
     unlockable: true,
     unlockHint: 'Reach Battle 4 or win a campaign',

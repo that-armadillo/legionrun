@@ -14,7 +14,7 @@ import {
   skillSpec,
   weaponAt,
 } from './sim';
-import { type Level, type RunState, mulberry32 } from './run';
+import { ARMOUR_CUT, type Level, type RunState, enemySetup, mulberry32 } from './run';
 import {
   type CampaignMap,
   type MapNode,
@@ -67,11 +67,13 @@ export interface UIActions {
   startFreshRun: (seed?: number) => void;
   resumeSavedRun: () => void;
   pickNode: (node: MapNode) => void;
-  afterNonCombatNode: () => void;
+  afterNonCombatNode: (msg: string) => void;
   afterBattleLoot: (nextSquad: Squad) => void;
   continueEndless: () => void;
   useSkill: (id: SkillId) => void;
   setPaused: (p: boolean) => void;
+  togglePause: () => void;
+  toggleMute: () => void;
   setSpeed: (v: number) => void;
   openGuide: () => void;
   fx: FxState;
@@ -99,6 +101,28 @@ function recapGrid(st: UIStateView): string {
       <div><b>Spoils Gained:</b> +${st.totals.spoilsGained}</div>
       <div><b>Soldiers Lost:</b> ${st.totals.lost}</div>
     </div>`;
+}
+
+/** A button that throws progress away asks for a second click first. */
+function wireConfirm(btnId: string, fn: () => void) {
+  const btn = document.getElementById(btnId) as HTMLButtonElement | null;
+  if (!btn) return;
+  const label = btn.textContent;
+  let armed = false;
+  btn.onclick = () => {
+    if (armed) {
+      fn();
+      return;
+    }
+    armed = true;
+    btn.textContent = 'Lose this run? Click again';
+    btn.classList.add('danger');
+    setTimeout(() => {
+      armed = false;
+      btn.textContent = label;
+      btn.classList.remove('danger');
+    }, 3000);
+  };
 }
 
 function wireCopySeed(btnId: string, runSeed: number) {
@@ -197,15 +221,17 @@ export function showIntro(st: UIStateView, act: UIActions) {
   });
   const hardCb = document.getElementById('hard-mode') as HTMLInputElement | null;
   if (hardCb) hardCb.onchange = () => act.toggleHard(hardCb.checked);
-  const resetBtn = document.getElementById('reset-run') as HTMLButtonElement | null;
-  if (resetBtn) resetBtn.onclick = () => act.startFreshRun();
+  wireConfirm('reset-run', () => act.startFreshRun());
 }
 
 export function showMap(st: UIStateView, act: UIActions, banner?: string) {
   act.setBottom('');
   const map = st.map;
   if (!map) return;
-  const avail = new Set(getAvailableNodes(map).map((n) => n.id));
+  const choices = getAvailableNodes(map).sort((a, b) => a.lane - b.lane);
+  const avail = new Set(choices.map((n) => n.id));
+  const isFight = (n: MapNode) => n.kind !== 'camp' && n.kind !== 'event';
+  const foes = (n: MapNode) => enemySetup(n.battle, { hard: st.hard, elite: n.kind === 'elite', boss: n.kind === 'boss' }).count;
   const visited = new Set(map.visitedIds);
   const hero = heroById(st.squad.heroId);
 
@@ -222,12 +248,22 @@ export function showMap(st: UIStateView, act: UIActions, banner?: string) {
           const cls = `node-btn${isAvail ? ' available' : ''}${isVisited ? ' visited' : ''}${n.kind === 'boss' ? ' boss' : ''}`;
           return `<button class="${cls}" data-node="${n.id}" ${isAvail ? '' : 'disabled'} title="${info.desc}">
             <div class="node-badge">${info.badge}</div>
-            <div><b>${info.label}</b></div>
-            <div class="muted">Battle ${n.battle}</div>
+            <div><b>${isAvail ? `${choices.indexOf(n) + 1}. ` : ''}${info.label}</b></div>
+            <div class="${isFight(n) && !isVisited ? 'node-foes' : 'muted'}">${isVisited ? 'Done' : isFight(n) ? `${foes(n)} foes` : 'No battle'}</div>
           </button>`;
         })
         .join('');
       return `<div class="map-step">${cells}</div>`;
+    })
+    .join('');
+
+  // Roads between the nodes, in a 3 x 5 grid behind the buttons.
+  const roads = map.nodes
+    .flatMap((n) => n.next.map((id) => ({ from: n, to: map.nodes.find((x) => x.id === id) })))
+    .map(({ from, to }) => {
+      if (!to) return '';
+      const cls = visited.has(from.id) && visited.has(to.id) ? 'walked' : from.id === map.currentId ? 'open' : '';
+      return `<line class="${cls}" x1="${from.lane + 0.5}" y1="${4.5 - from.step}" x2="${to.lane + 0.5}" y2="${4.5 - to.step}" />`;
     })
     .join('');
 
@@ -243,7 +279,8 @@ export function showMap(st: UIStateView, act: UIActions, banner?: string) {
       ${banner ? `<div class="unlock-banner">${banner}</div>` : ''}
       <div class="row">${armyChips(st.squad.count, st.squad.atkTier, st.squad.defTier, st.squad.fireRate)}<span class="chip">Cap ${st.squad.cap}</span></div>
       ${perkChips(st.squad.perks)}
-      <div class="map-wrap">${stepsHtml}</div>
+      <div class="map-wrap"><svg class="map-roads" viewBox="0 0 3 5" preserveAspectRatio="none" aria-hidden="true">${roads}</svg>${stepsHtml}</div>
+      <div class="map-legend">${choices.map((n, i) => `<div><b>${i + 1}. ${NODE_INFO[n.kind].label}:</b> ${NODE_INFO[n.kind].desc}</div>`).join('')}</div>
       <div class="row" style="margin-top:8px">
         <button class="btn-ghost" id="map-new-run">Abandon &amp; New Run</button>
       </div>
@@ -256,7 +293,7 @@ export function showMap(st: UIStateView, act: UIActions, banner?: string) {
     };
   });
   (document.getElementById('guide-map') as HTMLButtonElement).onclick = act.openGuide;
-  (document.getElementById('map-new-run') as HTMLButtonElement).onclick = () => act.startFreshRun();
+  wireConfirm('map-new-run', () => act.startFreshRun());
 }
 
 export function showCamp(st: UIStateView, act: UIActions) {
@@ -275,8 +312,7 @@ export function showCamp(st: UIStateView, act: UIActions) {
     b.onclick = () => {
       const idx = Number(b.dataset.camp);
       const msg = opts[idx].apply(st.squad);
-      act.afterNonCombatNode();
-      showMap(st, act, msg);
+      act.afterNonCombatNode(msg);
     };
   });
 }
@@ -297,8 +333,7 @@ export function showEvent(st: UIStateView, act: UIActions, step: number) {
     b.onclick = () => {
       const idx = Number(b.dataset.ev);
       const msg = ev.choices[idx].apply(st.squad);
-      act.afterNonCombatNode();
-      showMap(st, act, msg);
+      act.afterNonCombatNode(msg);
     };
   });
 }
@@ -312,18 +347,18 @@ interface Loot {
 
 function makeLoot(st: UIStateView): Loot[] {
   const rnd = mulberry32(st.runSeed * 31 + st.battle);
-  const recruits = 12 + 4 * (st.battle - 1);
+  const recruits = 25 + 10 * (st.battle - 1);
   const statPool: Loot[] = [
-    { label: '+30 capacity', desc: 'Raise max legion size', tag: 'REINFORCE', apply: (s) => (s.cap += 30) },
+    { label: '+40 capacity', desc: 'Raise max legion size', tag: 'REINFORCE', apply: (s) => (s.cap += 40) },
     { label: `+${recruits} soldiers`, desc: 'Immediate reinforcements', tag: 'REINFORCE', apply: (s) => (s.count = Math.min(s.cap, s.count + recruits)) },
-    { label: 'Armour +1', desc: 'Take less damage from shots & crashes', tag: 'UPGRADE', apply: (s) => (s.defTier += 1) },
+    { label: 'Armour +1', desc: `-${ARMOUR_CUT}% damage from shots, crashes and barrages`, tag: 'UPGRADE', apply: (s) => (s.defTier += 1) },
   ];
   const tier = st.run.squad.atkTier;
   if (tier < WEAPONS.length - 1) {
     const nextW = weaponAt(tier + 1);
     statPool.push({
       label: `Promote to ${nextW.unitName} (${nextW.name})`,
-      desc: nextW.desc,
+      desc: `${nextW.trait.name}: ${nextW.trait.desc}. +${Math.round((nextW.mul / weaponAt(tier).mul - 1) * 100)}% damage, range ${nextW.range}`,
       tag: 'UPGRADE',
       apply: (s) => (s.atkTier = Math.min(WEAPONS.length - 1, s.atkTier + 1)),
     });
@@ -349,7 +384,7 @@ function makeLoot(st: UIStateView): Loot[] {
       tag: 'PERK',
       apply: (s) => {
         s.perks = [...(s.perks ?? []), p.id];
-        if (p.id === 'gate_bonus') s.cap += 10;
+        if (p.id === 'gate_bonus') s.cap += 20;
       },
     });
   }
@@ -369,7 +404,7 @@ export function showCampaignVictory(st: UIStateView, act: UIActions, newlyUnlock
   act.setUI(`
     <div class="card" role="dialog" aria-label="Campaign Victory">
       <h1>Campaign Victory!</h1>
-      <p>You defeated the Warlord and conquered the 5-stage campaign.</p>
+      <p>You defeated the Warlord and conquered the 5-stage campaign. In Endless, a Warlord returns every 5th battle.</p>
       ${unlockHtml}
       <div class="row">${armyChips(st.squad.count, st.squad.atkTier, st.squad.defTier, st.squad.fireRate)}</div>
       ${perkChips(st.squad.perks)}
@@ -457,9 +492,9 @@ export function renderBottomBar(st: UIStateView, act: UIActions) {
   bottom.querySelectorAll<HTMLButtonElement>('.skill').forEach((b) => {
     b.onclick = () => act.useSkill(b.dataset.skill as SkillId);
   });
-  (document.getElementById('pause') as HTMLButtonElement).onclick = () => act.setPaused(!st.paused);
+  (document.getElementById('pause') as HTMLButtonElement).onclick = act.togglePause;
   (document.getElementById('guide-hud') as HTMLButtonElement).onclick = act.openGuide;
-  (document.getElementById('mute') as HTMLButtonElement).onclick = () => toggleMute(st, act.fx);
+  (document.getElementById('mute') as HTMLButtonElement).onclick = act.toggleMute;
   syncMuteButtons();
 }
 
@@ -485,12 +520,15 @@ export function renderPauseOverlay(st: UIStateView, act: UIActions) {
   act.setUI(`
     <div class="card" role="dialog" aria-label="Paused">
       <h1>Paused</h1>
+      <div class="row">${armyChips(st.run.squad.count, st.run.squad.atkTier, st.run.squad.defTier, st.run.squad.fireRate)}<span class="chip">Cap ${st.run.squad.cap}</span></div>
+      ${perkChips(st.run.squad.perks)}
       <p class="muted">Game speed (it changes how fast everything moves, not the difficulty):</p>
       <div class="row">${SPEEDS.map((s) => `<button data-speed="${s.value}" class="${s.value === st.speed ? 'primary' : ''}">${s.label}</button>`).join('')}</div>
       <div class="row" style="margin-top:12px">
         <button class="primary" id="resume">Resume (P)</button>
         <button id="guide-pause">? Field Guide</button>
         <button id="pause-mute">${sfx.isMuted() ? 'Sound: Off (M)' : 'Sound: On (M)'}</button>
+        <button id="pause-abandon">Abandon run</button>
       </div>
     </div>`);
   act.getUI().querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => {
@@ -500,27 +538,29 @@ export function renderPauseOverlay(st: UIStateView, act: UIActions) {
     };
   });
   (document.getElementById('resume') as HTMLButtonElement).onclick = () => act.setPaused(false);
+  wireConfirm('pause-abandon', () => act.startFreshRun());
   (document.getElementById('guide-pause') as HTMLButtonElement).onclick = act.openGuide;
   (document.getElementById('pause-mute') as HTMLButtonElement).onclick = () => toggleMute(st, act.fx, false);
 }
 
-export function showHelp(act: UIActions, onClose: () => void) {
+export function showHelp(root: HTMLElement, onClose: () => void) {
   const rankRows = WEAPONS.map(
-    (w, i) => `<li><b>${i + 1}. ${w.unitName}</b> (${w.name}, ×${w.mul} dmg) — ${w.desc}</li>`,
+    (w, i) => `<li><b>${i + 1}. ${w.unitName}</b> (${w.name}, ×${w.mul} damage, range ${w.range})${i > 0 ? `: <b>${w.trait.name}.</b> ${w.trait.desc}` : ''}</li>`,
   ).join('');
-  act.setUI(`
+  root.innerHTML = `
     <div class="card" role="dialog" aria-label="Field Guide">
       <h1>Field Guide</h1>
       <div class="guide-sec">
         <h3>Armour vs. Aegis</h3>
         <ul class="guide-list">
-          <li><b>Armour:</b> Permanent % damage reduction against all enemy shots, crashes, and barrages.</li>
+          <li><b>Armour:</b> Each tier cuts ${ARMOUR_CUT}% off all enemy shots, crashes, and barrages.</li>
           <li><b>Aegis:</b> Temporary overshield hits (shown as a blue shield badge next to your troop count) that absorb damage <i>before</i> any soldier dies.</li>
         </ul>
       </div>
       <div class="guide-sec">
         <h3>Ancient Era Troop &amp; Weapon Ranks</h3>
         <ul class="guide-list">${rankRows}</ul>
+        <div class="muted">Every rank keeps the traits of the ranks below it. The dotted line across the road shows how far you can shoot.</div>
       </div>
       <div class="guide-sec">
         <h3>Battle Mechanics &amp; Controls</h3>
@@ -528,12 +568,15 @@ export function showHelp(act: UIActions, onClose: () => void) {
           <li><b>Steer:</b> ← → / A D or drag. Auto-fire hits the nearest target in your lane.</li>
           <li><b>Skills (1 &amp; 2):</b> Dashed rings around your squad and buff pills below the HUD show active skill timers.</li>
           <li><b>Chargeable Gates (▲ SHOOT):</b> Fire at marked red gates to tick them up and flip them positive (up to <b>MAX</b>).</li>
-          <li><b>Foes:</b> <b>Raiders</b> charge fast and crash hard; <b>Shields</b> have heavy armour; <b>Skirmishers</b> shoot from afar; <b>Warlord</b> barrages 2 lanes at once.</li>
+          <li><b>Weapon barrels</b> give Volley fire rate once you carry the best weapon.</li>
+          <li><b>Foes:</b> <b>Raiders</b> charge fast and crash hard; <b>Shields</b> have heavy armour; <b>Skirmishers</b> outrange everything below Imperial Archers; <b>Warlord</b> barrages 2 lanes at once.</li>
         </ul>
       </div>
       <div class="row" style="margin-top:10px">
         <button class="primary" id="close-guide">Close (H / Esc)</button>
       </div>
-    </div>`);
-  (document.getElementById('close-guide') as HTMLButtonElement).onclick = onClose;
+    </div>`;
+  const close = document.getElementById('close-guide') as HTMLButtonElement;
+  close.onclick = onClose;
+  close.focus({ preventScroll: true });
 }

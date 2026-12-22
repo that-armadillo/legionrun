@@ -12,7 +12,7 @@ npm run build        # typecheck + vite build
 npx vitest run src/sim.test.ts -t "name"   # single test file / test name
 ```
 
-`scripts/balance.ts` is a bot-balance harness (win rates for battles 1-3 per bot). It is not wired to an npm script and sits outside the tsconfig `include`, so run it with a TS runner (e.g. `npx tsx scripts/balance.ts`; tsx is not a dependency).
+`scripts/balance.ts` is a bot-balance harness (fresh-squad win rates, plus full campaign-map clear rates; run `fresh`, `campaign` and `hard` as separate arguments to do them in parallel). It is not wired to an npm script and sits outside the tsconfig `include`, so run it with a TS runner (e.g. `npx tsx scripts/balance.ts`; tsx is not a dependency).
 
 ## Architecture
 
