@@ -14,7 +14,8 @@ import {
   skillSpec,
   weaponAt,
 } from './sim';
-import { ARMOUR_CUT, type Level, type RunState, enemySetup, mulberry32 } from './run';
+import { ARMOUR_CUT, type Level, type RunState, enemySetup, levelWarlord, mulberry32 } from './run';
+import { WARLORDS, warlordFor } from './warlords';
 import {
   type CampaignMap,
   type MapNode,
@@ -189,7 +190,8 @@ export function showIntro(st: UIStateView, act: UIActions) {
       ? `<label class="toggle-row"><input type="checkbox" id="hard-mode" ${st.hard ? 'checked' : ''} /> Hard Campaign (+20% foes)</label>`
       : '';
 
-  const modeLabel = st.level.boss ? 'Warlord Boss' : st.level.elite ? 'Elite Clash' : st.level.mode === 'hold' ? 'Hold the line' : 'March';
+  const lord = levelWarlord(st.level);
+  const modeLabel = lord ? 'Warlord Boss' : st.level.elite ? 'Elite Clash' : st.level.mode === 'hold' ? 'Hold the line' : 'March';
   act.setUI(`
     <div class="card" role="dialog" aria-label="Battle ${st.battle}">
       <div class="card-head">
@@ -206,6 +208,7 @@ export function showIntro(st: UIStateView, act: UIActions) {
         <div class="matchup-vs">vs</div>
         <div class="matchup-enemy">${st.level.enemy.count} foes</div>
       </div>
+      ${lord ? `<p><b>${lord.name}:</b> ${lord.desc}.</p>` : ''}
       <div class="meta-foot">Steer: ← → / A D or drag · Skills: 1 &amp; 2 · P pause · M mute · Seed #${st.runSeed}${st.meta.bestBattle > 1 ? ` · Best: Battle ${st.meta.bestBattle}` : ''}${st.meta.runsWon > 0 ? ` · Wins: ${st.meta.runsWon}` : ''}</div>
       <div class="row" style="margin-top:10px">
         <button class="primary" id="go">${st.hasSavedRun ? 'Resume campaign' : 'Start run'}</button>
@@ -232,6 +235,11 @@ export function showMap(st: UIStateView, act: UIActions, banner?: string) {
   const avail = new Set(choices.map((n) => n.id));
   const isFight = (n: MapNode) => n.kind !== 'camp' && n.kind !== 'event';
   const foes = (n: MapNode) => enemySetup(n.battle, { hard: st.hard, elite: n.kind === 'elite', boss: n.kind === 'boss' }).count;
+  const info = (n: MapNode) => {
+    if (n.kind !== 'boss') return NODE_INFO[n.kind];
+    const lord = WARLORDS[warlordFor(n.battle, st.runSeed)];
+    return { ...NODE_INFO.boss, label: lord.name, short: lord.short, desc: lord.desc };
+  };
   const visited = new Set(map.visitedIds);
   const hero = heroById(st.squad.heroId);
 
@@ -242,13 +250,13 @@ export function showMap(st: UIStateView, act: UIActions, banner?: string) {
         .map((lane) => {
           const n = row.find((x) => x.lane === lane);
           if (!n) return '<div></div>';
-          const info = NODE_INFO[n.kind];
+          const { badge, desc, label, short } = { short: undefined, ...info(n) };
           const isAvail = avail.has(n.id);
           const isVisited = visited.has(n.id);
           const cls = `node-btn${isAvail ? ' available' : ''}${isVisited ? ' visited' : ''}${n.kind === 'boss' ? ' boss' : ''}`;
-          return `<button class="${cls}" data-node="${n.id}" ${isAvail ? '' : 'disabled'} title="${info.desc}">
-            <div class="node-badge">${info.badge}</div>
-            <div><b>${isAvail ? `${choices.indexOf(n) + 1}. ` : ''}${info.label}</b></div>
+          return `<button class="${cls}" data-node="${n.id}" ${isAvail ? '' : 'disabled'} title="${desc}">
+            <div class="node-badge">${badge}</div>
+            <div><b>${isAvail ? `${choices.indexOf(n) + 1}. ` : ''}${short ?? label}</b></div>
             <div class="${isFight(n) && !isVisited ? 'node-foes' : 'muted'}">${isVisited ? 'Done' : isFight(n) ? `${foes(n)} foes` : 'No battle'}</div>
           </button>`;
         })
@@ -280,7 +288,10 @@ export function showMap(st: UIStateView, act: UIActions, banner?: string) {
       <div class="row">${armyChips(st.squad.count, st.squad.atkTier, st.squad.defTier, st.squad.fireRate)}<span class="chip">Cap ${st.squad.cap}</span></div>
       ${perkChips(st.squad.perks)}
       <div class="map-wrap"><svg class="map-roads" viewBox="0 0 3 5" preserveAspectRatio="none" aria-hidden="true">${roads}</svg>${stepsHtml}</div>
-      <div class="map-legend">${choices.map((n, i) => `<div><b>${i + 1}. ${NODE_INFO[n.kind].label}:</b> ${NODE_INFO[n.kind].desc}</div>`).join('')}</div>
+      <div class="map-legend">${choices.map((n, i) => `<div><b>${i + 1}. ${info(n).label}:</b> ${info(n).desc}</div>`).join('')}${map.nodes
+        .filter((n) => n.kind === 'boss' && !avail.has(n.id) && !visited.has(n.id))
+        .map((n) => `<div><b>Boss, ${info(n).label}:</b> ${info(n).desc}</div>`)
+        .join('')}</div>
       <div class="row" style="margin-top:8px">
         <button class="btn-ghost" id="map-new-run">Abandon &amp; New Run</button>
       </div>
@@ -404,7 +415,7 @@ export function showCampaignVictory(st: UIStateView, act: UIActions, newlyUnlock
   act.setUI(`
     <div class="card" role="dialog" aria-label="Campaign Victory">
       <h1>Campaign Victory!</h1>
-      <p>You defeated the Warlord and conquered the 5-stage campaign. In Endless, a Warlord returns every 5th battle.</p>
+      <p>You defeated ${levelWarlord(st.level)?.name ?? 'the Warlord'} and conquered the 5-stage campaign. In Endless, a different Warlord waits every 5th battle.</p>
       ${unlockHtml}
       <div class="row">${armyChips(st.squad.count, st.squad.atkTier, st.squad.defTier, st.squad.fireRate)}</div>
       ${perkChips(st.squad.perks)}
@@ -429,7 +440,7 @@ export function showResult(st: UIStateView, act: UIActions) {
     const rSt = st.run.stats;
     act.setUI(`
       <div class="card" role="dialog" aria-label="Victory">
-        <h1>${st.level.boss ? 'Warlord Defeated!' : 'Victory!'}</h1>
+        <h1>${st.level.warlord ? `${WARLORDS[st.level.warlord].short} Defeated!` : 'Victory!'}</h1>
         <p><b>Survivors:</b></p><div class="row">${armyChips(left, st.run.squad.atkTier, st.run.squad.defTier, st.run.squad.fireRate)}</div>
         ${perkChips(st.run.squad.perks)}
         <p class="muted">Gates: ${rSt.gatesHit} · Barrels: ${rSt.barrelsBroken} · Spoils: +${rSt.spoilsGained} · Lost: ${st.run.lost}. Capacity +${CAP_PER_BATTLE} next battle.</p>
@@ -569,7 +580,8 @@ export function showHelp(root: HTMLElement, onClose: () => void) {
           <li><b>Skills (1 &amp; 2):</b> Dashed rings around your squad and buff pills below the HUD show active skill timers.</li>
           <li><b>Chargeable Gates (▲ SHOOT):</b> Fire at marked red gates to tick them up and flip them positive (up to <b>MAX</b>).</li>
           <li><b>Weapon barrels</b> give Volley fire rate once you carry the best weapon.</li>
-          <li><b>Foes:</b> <b>Raiders</b> charge fast and crash hard; <b>Shields</b> have heavy armour; <b>Skirmishers</b> outrange everything below Imperial Archers; <b>Warlord</b> barrages 2 lanes at once.</li>
+          <li><b>Foes:</b> <b>Raiders</b> charge fast and crash hard; <b>Shields</b> have heavy armour; <b>Skirmishers</b> outrange everything below Imperial Archers.</li>
+          <li><b>Warlords:</b> ${Object.values(WARLORDS).map((w) => `<b>${w.name}</b>: ${w.desc}`).join('; ')}.</li>
         </ul>
       </div>
       <div class="row" style="margin-top:10px">

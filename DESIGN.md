@@ -8,7 +8,7 @@ Single-player only. No PvP, co-op, monetization, ads or timers. See [RESEARCH.md
 3. **Honest game.** What the trailer shows is the game.
 
 ## Structure
-- Roguelike runs: a 5-stage branching campaign map (`src/map.ts`) ending at a **Warlord** boss, with optional **Endless** mode after clearing the campaign (a Warlord returns every 5th battle). The map draws the roads between nodes and shows each battle's scouted army size. Node types: **March**, **Hold Bridge**, **Elite Clash** (stronger foes, extra perk draft), **War Camp** (reinforce, expand cap, or forge), and **Outpost** (tactical dilemma events).
+- Roguelike runs: a 5-stage branching campaign map (`src/map.ts`) ending at a **Warlord** boss, with optional **Endless** mode after clearing the campaign (a different Warlord every 5th battle). The map draws the roads between nodes and shows each battle's scouted army size. Node types: **March**, **Hold Bridge**, **Elite Clash** (stronger foes, extra perk draft), **War Camp** (reinforce, expand cap, or forge), and **Outpost** (tactical dilemma events).
 - Meta-progression is unlocks only (`src/storage.ts`): reaching Battle 4 or winning a campaign unlocks commander **Valeria (Siege Engineer)** and extra perks (**Gate Breaker**, **War Chest**); winning a campaign unlocks **Hard Campaign** (+20% foes). No permanent stat boosts.
 - Losing a battle ends the run. The army carries over between battles, losses included.
 
@@ -27,7 +27,12 @@ No formation screen and no separate clash. Everything happens while you run.
 - **Armour** cuts 11% off all damage per tier.
 - **Skills** (keys 1/2): Battle Cry (+damage, 5s) and Shield Wall (-damage taken, 5s), customized per commander, on cooldowns, with active buff pills below the squad HUD.
 - **Field Guide** (`? Guide` / `H` key): explains Armour vs. Aegis, Ancient Era troop/weapon ranks, chargeable gates, skills, and enemy archetypes.
-- **Finale & Bosses:** the run ends at an enemy army split into three groups, one per lane. You stop in front of them and fight live. Telegraphed **lane barrages** force you to keep steering out of danger; the Battle 5 **Warlord** fires wider two-lane barrages and summons Raider reinforcements.
+- **Finale & Bosses:** the run ends at an enemy army split into three groups, one per lane. You stop in front of them and fight live. Telegraphed **lane barrages** force you to keep steering out of danger; boss battles are led by one of four **Warlords** (below).
+- **Warlords** (`src/warlords.ts`): the run seed picks who waits at Battle 5, and Endless rotates through the rest. The map, intro and guide say who it is and what they do. Each has their own helm, colour and banner.
+  - **Brannok the Raider King:** two-lane barrages and three waves of Raiders.
+  - **Orsa the Ironwall:** their group takes 40% less damage until both flanks fall. Two-lane barrages and one wave of Shieldbearers.
+  - **Sethra the Stormbow:** fast, lighter volleys aimed at the lane you stand in, and one wave of Skirmishers.
+  - **Kragg the Siegebreaker:** double two-lane barrages; the safe lane moves for the second. No reinforcements.
 - **Scouting:** the enemy army size is shown at the start.
 
 ## Battle modes
@@ -44,8 +49,10 @@ A fresh squad wins battle 1 (greedy 100% / 99% march / hold, barrel-aware 95% / 
 
 | Bot | Normal | Hard |
 | --- | --- | --- |
-| Barrel-aware | 78 / 76 / 84 / 85% | 51 / 57 / 48 / 54% |
-| Greedy | 49 / 50 / 49 / 55% | 30 / 29 / 24 / 30% |
+| Barrel-aware | 75 / 75 / 81 / 84% | 50 / 57 / 48 / 53% |
+| Greedy | 46 / 45 / 45 / 53% | 28 / 28 / 23 / 28% |
+
+The harness also sends the same army against every Warlord. Barrel-aware bots beat them within 6 points of each other; Brannok is the easiest and Orsa usually the hardest.
 
 Battle 3 is the first real test (`BATTLE_3_EXTRA`): barrel-aware bots win it 84-97% on Normal and 53-74% on Hard, where it is deliberately tougher than battle 4. Finales last about 8-20 seconds. In Endless the finale army also multiplies by `ENDLESS_GROWTH` each battle.
 
@@ -61,5 +68,5 @@ Projectiles follow the current weapon (javelins, arcing arrows, bolts, rifle tra
 Ancient first. Later eras add new units, gear and a twist each (for example chariot-only gates).
 
 ## Open questions
-- Should Endless Warlords gain modifiers, or should there be ascensions beyond Hard Campaign?
+- Should Endless Warlords get harder versions of their tricks, or should there be ascensions beyond Hard Campaign?
 - What unit-type perks (archers, chariots) could join the perk pool next?

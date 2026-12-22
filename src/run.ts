@@ -16,6 +16,7 @@ import {
   skillSpec,
   weaponAt,
 } from './sim';
+import { type WarlordId, type WarlordSpec, WARLORDS, warlordFor } from './warlords';
 
 export const LANES = [-0.66, 0, 0.66];
 export const LANE_HALF = 0.33;
@@ -80,7 +81,8 @@ export interface Level {
   battle: number;
   mode: Mode;
   elite?: boolean;
-  boss?: boolean;
+  /** Set on boss battles: who leads the finale army. */
+  warlord?: WarlordId;
   length: number; // z of the finale army
   gates: Gate[];
   foes: Foe[];
@@ -91,6 +93,8 @@ export interface Barrage {
   lanes: number[];
   timer: number;
   duration: number;
+  /** Set on the first half of a double barrage. */
+  followUp?: boolean;
 }
 export interface RunPopup {
   text: string;
@@ -240,6 +244,8 @@ export interface LevelOpts {
   elite?: boolean;
   boss?: boolean;
   hard?: boolean;
+  /** Force a Warlord on a boss battle instead of the seed's pick. */
+  warlord?: WarlordId;
 }
 
 /** The scouted size of the finale army, also shown on the campaign map. */
@@ -361,7 +367,7 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
   const shares = weights.map((w) => Math.round(enemy.count * w));
   shares[2] += enemy.count - shares.reduce((x, y) => x + y, 0);
   const finale = shares.map((n, lane) => makeFoe(length, lane, n, enemy.tier, true, opts?.boss && weights[lane] === 0.5 ? 'boss' : 'soldier'));
-  return { battle, mode, elite: !!opts?.elite, boss: !!opts?.boss, length, gates, foes, finale, enemy };
+  return { battle, mode, elite: !!opts?.elite, warlord: opts?.boss ? opts.warlord ?? warlordFor(battle, seed) : undefined, length, gates, foes, finale, enemy };
 }
 
 const barricade = (squad: Squad): number => Math.max(6, Math.round(squad.count * 0.09));
@@ -374,7 +380,13 @@ function makeChargeable(g: Gate, maxValue: number): void {
   g.maxValue = maxValue;
 }
 
+/** The Warlord leading this level, or null outside boss battles. */
+export function levelWarlord(level: Level): WarlordSpec | null {
+  return level.warlord ? WARLORDS[level.warlord] : null;
+}
+
 export function startRun(level: Level, squad: Squad): RunState {
+  const summon = levelWarlord(level)?.summon;
   const startShieldHits = (squad.heroId === 'vanguard' ? 8 : 0) + (hasPerk(squad, 'aegis_start') ? barricade(squad) : 0);
   if (hasPerk(squad, 'gate_sniper')) {
     for (const g of level.gates) if (g.kind === 'sub') makeChargeable(g, Math.round(g.value * 1.5));
@@ -401,8 +413,8 @@ export function startRun(level: Level, squad: Squad): RunState {
     finaleT: 0,
     fury: 0,
     blasts: [],
-    bossSummonCd: 7.5,
-    bossSummonsLeft: level.boss ? 2 : 0,
+    bossSummonCd: summon?.first ?? 0,
+    bossSummonsLeft: summon?.waves ?? 0,
     phase: 'run',
     finished: false,
     won: false,
@@ -472,12 +484,18 @@ function baseDps(s: RunState): number {
   return d;
 }
 
+/** Is this the Ironwall's group, still covered by a standing flank? */
+export function isWarded(s: RunState, foe: Foe): boolean {
+  return foe.archetype === 'boss' && foe.alive && !!levelWarlord(s.level)?.ward && s.level.finale.some((f) => f !== foe && f.alive);
+}
+
 /** Damage per second the squad deals to one foe. */
 export function squadDps(s: RunState, foe: Foe): number {
   let d = baseDps(s);
   if (!foe.reward) {
     const def = s.squad.atkTier >= ELITE_TIER ? Math.min(1, foe.defMul) : foe.defMul;
     d *= 10 / (10 + SOLDIER_STATS.def * def);
+    if (isWarded(s, foe)) d *= levelWarlord(s.level)?.ward ?? 1;
   } else {
     if (s.squad.heroId === 'ranger') d *= 1.15;
     if (s.squad.heroId === 'engineer') d *= 1.3;
@@ -741,6 +759,7 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
     }
   }
 
+  const wasWarded = s.level.finale.some((f) => isWarded(s, f));
   // Squad fires at the nearest foe or chargeable gate in its lane; foes in range shoot back.
   const bestFoe = nearestTarget(s);
   const bestGate = nearestChargeGate(s);
@@ -775,6 +794,9 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
       damageFoe(s, t, squadDps(s, t) * dt);
     }
   }
+  if (wasWarded && s.level.finale.some((f) => f.alive && f.archetype === 'boss' && !isWarded(s, f))) {
+    s.popups.push({ text: 'Shield wall broken!', good: true, kind: 'pickup' });
+  }
   let incoming = 0;
   for (const f of allFoes(s)) {
     if (!f.alive || f.reward) continue;
@@ -786,15 +808,16 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
   }
   if (incoming > 0) damageSquad(s, incoming);
 
-  // Active finale: telegraphed lane barrages and (for bosses) periodic raider reinforcements.
+  // Active finale: telegraphed lane barrages and (for Warlords) reinforcements.
   if (s.phase === 'finale' && s.level.finale.some((f) => f.alive)) {
+    const lord = levelWarlord(s.level);
     if (s.barrage) {
       s.barrage.timer -= dt;
       if (s.barrage.timer <= 0) {
         const hit = s.barrage.lanes.some((l) => Math.abs(LANES[l] - s.x) <= LANE_HALF);
         if (hit) {
           const before = s.squad.count;
-          const burstDmg = (8 + s.level.battle * 3) * SOLDIER_STATS.hp * 0.45 * DEF_FACTOR(s.squad.defTier) * incomingMitigation(s);
+          const burstDmg = (8 + s.level.battle * 3) * SOLDIER_STATS.hp * 0.45 * (lord?.barrage.dmgMul ?? 1) * DEF_FACTOR(s.squad.defTier) * incomingMitigation(s);
           damageSquad(s, burstDmg);
           const lost = before - s.squad.count;
           if (lost > 0) s.popups.push({ text: `-${lost} barrage`, good: false, kind: 'crash' });
@@ -807,7 +830,15 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
             s.popups.push({ text: 'Dodged! +50% damage', good: true, kind: 'pickup' });
           }
         }
-        s.barrage = null;
+        const next = s.barrage.followUp ? lord?.barrage.followUp : undefined;
+        if (next) {
+          // The safe lane always moves, so standing still never dodges both halves.
+          const safe = [0, 1, 2].find((l) => !s.barrage?.lanes.includes(l)) ?? 1;
+          const nextSafe = (safe + 1 + (Math.floor(s.t * 100) % 2)) % 3;
+          s.barrage = { lanes: [0, 1, 2].filter((l) => l !== nextSafe), timer: next, duration: next };
+        } else {
+          s.barrage = null;
+        }
       }
     } else {
       s.barrageCd -= dt;
@@ -815,19 +846,22 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
         const seedIdx = Math.floor(s.t * 100) + s.level.battle * 13;
         const safeLane = Math.abs(seedIdx) % 3;
         const allLanes = [0, 1, 2].filter((l) => l !== safeLane);
-        const lanes = s.level.boss ? allLanes : [allLanes[Math.abs(seedIdx >> 2) % allLanes.length]];
-        s.barrage = { lanes, timer: 1.65, duration: 1.65 };
+        let lanes = [allLanes[Math.abs(seedIdx >> 2) % allLanes.length]];
+        if (lord?.barrage.pattern === 'spread') lanes = allLanes;
+        else if (lord) lanes = [[0, 1, 2].reduce((a, b) => (Math.abs(LANES[b] - s.x) < Math.abs(LANES[a] - s.x) ? b : a))];
+        const warn = lord?.barrage.warn ?? 1.65;
+        s.barrage = { lanes, timer: warn, duration: warn, followUp: !!lord?.barrage.followUp };
         s.barrageEvent = 'warn';
-        s.barrageCd = s.level.boss ? 4.4 : 5.6;
+        s.barrageCd = lord?.barrage.pause ?? 5.6;
       }
     }
-    if (s.level.boss && s.bossSummonsLeft > 0) {
+    if (lord?.summon && s.bossSummonsLeft > 0) {
       s.bossSummonCd -= dt;
       if (s.bossSummonCd <= 0) {
         const lane = (Math.floor(s.t * 10) + s.bossSummonsLeft) % 3;
-        s.level.foes.push(makeFoe(s.z + 24, lane, 4 + s.level.battle, Math.floor((s.level.battle - 1) / 2), false, 'raider'));
+        s.level.foes.push(makeFoe(s.z + 24, lane, 4 + s.level.battle, Math.floor((s.level.battle - 1) / 2), false, lord.summon.archetype));
         s.bossSummonsLeft -= 1;
-        s.bossSummonCd = 8.5;
+        s.bossSummonCd = lord.summon.every;
       }
     }
   } else {

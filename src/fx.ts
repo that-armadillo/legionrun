@@ -203,7 +203,7 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
   const sh = soldierH(W, H);
 
   if (run.phase === 'finale' && fx.prevPhase !== 'finale') {
-    if (run.level.boss) sfx.bossHorn();
+    if (run.level.warlord) sfx.bossHorn();
     else sfx.finale();
     fx.finaleBannerUntil = now + 2.2;
     fx.shake = Math.max(fx.shake, 0.3);

@@ -28,6 +28,7 @@ import {
   squadDps,
   startRun,
 } from './run';
+import { type WarlordId, WARLORDS, WARLORD_IDS, warlordFor } from './warlords';
 import { generateCampaignMap, getAvailableNodes, getCampOptions, getEventForNode, selectMapNode } from './map';
 
 function squad(count: number): Squad {
@@ -608,7 +609,7 @@ describe('chargeable gates, archetypes, and finale barrages', () => {
   it('finale barrages telegraph and damage the squad unless steered clear', () => {
     const mkBossState = () => {
       const lvl = arena([], 20);
-      lvl.boss = true;
+      lvl.warlord = 'raider';
       lvl.finale = [makeFoe(20, 1, 500, 0, true, 'boss')];
       const s = startRun(lvl, { ...squad(200), atkTier: 0, defTier: 3 });
       s.phase = 'finale';
@@ -634,6 +635,75 @@ describe('chargeable gates, archetypes, and finale barrages', () => {
       if (dodge.barrageEvent === 'dodged') sawDodged = true;
     }
     expect(sawDodged).toBe(true);
+  });
+});
+
+describe('warlords', () => {
+  const fight = (warlord: WarlordId, foes = 5000) => {
+    const lvl = arena([], 20);
+    lvl.warlord = warlord;
+    lvl.finale = [makeFoe(20, 0, 50, 0, true), makeFoe(20, 1, foes, 0, true, 'boss'), makeFoe(20, 2, 50, 0, true)];
+    const s = startRun(lvl, { ...squad(5000), defTier: 20 });
+    s.phase = 'finale';
+    s.z = 9;
+    return s;
+  };
+  /** Steps until the next barrage is announced. */
+  const nextWarning = (s: RunState, x: number) => {
+    for (let i = 0; i < 600; i++) {
+      advanceRun(s, 1 / 30, x);
+      if (s.barrageEvent === 'warn') return s.barrage!;
+    }
+    throw new Error('no barrage');
+  };
+
+  it('leads boss battles only, picked by the seed, and rotates in Endless', () => {
+    expect(generateLevel(5, 7).warlord).toBeUndefined();
+    expect(generateLevel(5, 7, 'march', { boss: true }).warlord).toBe(warlordFor(5, 7));
+    expect(new Set([0, 1, 2, 3].map((seed) => warlordFor(5, seed))).size).toBe(WARLORD_IDS.length);
+    expect(new Set([5, 10, 15, 20].map((b) => warlordFor(b, 7))).size).toBe(WARLORD_IDS.length);
+  });
+
+  it('the choice of Warlord leaves the road and army unchanged', () => {
+    const [a, b] = (['raider', 'siege'] as const).map((warlord) => generateLevel(5, 7, 'march', { boss: true, warlord }));
+    expect({ ...a, warlord: null }).toEqual({ ...b, warlord: null });
+  });
+
+  it('Ironwall is shielded until both flanks fall', () => {
+    const s = fight('ironwall');
+    const [left, boss, right] = s.level.finale;
+    const covered = squadDps(s, boss);
+    left.alive = false;
+    expect(squadDps(s, boss)).toBeCloseTo(covered);
+    right.hp = 0.001;
+    advanceRun(s, 1 / 30, LANES[2]);
+    for (let i = 0; i < 60 && right.alive; i++) advanceRun(s, 1 / 30, LANES[2]);
+    expect(s.popups.some((p) => p.text === 'Shield wall broken!')).toBe(true);
+    expect(squadDps(s, boss)).toBeGreaterThan((covered / WARLORDS.ironwall.ward!) * 0.95);
+  });
+
+  it('Stormbow aims at the lane you stand in', () => {
+    for (const lane of [0, 1, 2]) expect(nextWarning(fight('stormbow'), LANES[lane]).lanes).toEqual([lane]);
+  });
+
+  it('Siegebreaker fires twice, and the safe lane moves', () => {
+    const s = fight('siege');
+    const first = nextWarning(s, 0);
+    while (s.barrage === first) advanceRun(s, 1 / 30, 0);
+    const second = s.barrage!;
+    expect(second.lanes).toHaveLength(2);
+    expect(second.lanes).not.toEqual(first.lanes);
+    while (s.barrage === second) advanceRun(s, 1 / 30, 0);
+    expect(s.barrage).toBeNull();
+  });
+
+  it('each Warlord calls in their own reinforcements', () => {
+    for (const id of WARLORD_IDS) {
+      const s = fight(id, 50000);
+      runFor(s, 20);
+      const { summon } = WARLORDS[id];
+      expect(s.level.foes.map((f) => f.archetype)).toEqual(new Array(summon?.waves ?? 0).fill(summon?.archetype));
+    }
   });
 });
 

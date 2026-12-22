@@ -334,7 +334,7 @@ const actions: UIActions = {
     totals.barrelsBroken += run.stats.barrelsBroken;
     totals.spoilsGained += run.stats.spoilsGained;
     totals.lost += run.lost;
-    const wonCampaign = !!level.boss && !endless;
+    const wonCampaign = !!level.warlord && !endless;
     const unlocked = persist ? recordProgress(meta, battle + 1, wonCampaign) : [];
     battle += 1;
     saveProgress();

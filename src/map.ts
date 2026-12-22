@@ -26,7 +26,7 @@ export const NODE_INFO: Record<NodeKind, { label: string; desc: string; badge: s
   elite: { label: 'Elite Clash', desc: 'Stronger foes, bonus perk draft', badge: 'ELITE' },
   camp: { label: 'War Camp', desc: 'Reinforce, expand cap, or forge gear', badge: 'CAMP' },
   event: { label: 'Outpost', desc: 'A tactical dilemma on the road', badge: 'EVENT' },
-  boss: { label: 'Warlord', desc: 'Boss finale with lane barrages & raiders', badge: 'BOSS' },
+  boss: { label: 'Warlord', desc: 'Boss finale', badge: 'BOSS' },
 };
 
 export function generateCampaignMap(seed: number): CampaignMap {

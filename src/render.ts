@@ -9,6 +9,8 @@ import {
   FOE_WIDTH,
   LANES,
   effectiveGate,
+  isWarded,
+  levelWarlord,
   squadRange,
   foeCount,
   gateLabel,
@@ -362,13 +364,14 @@ const ARCH_TAG: Partial<Record<FoeArchetype, string>> = {
   raider: 'RAIDER',
   shield: 'SHIELD',
   skirmisher: 'SKIRMISHER',
-  boss: 'WARLORD',
 };
 
 function drawFoe(vp: Viewport, run: RunState, fx: RenderFxView, f: Foe, d: number, now: number) {
   const { ctx, W, H } = vp;
   const sh = soldierH(W, H);
   const hw = halfW(W, H);
+  const lord = f.archetype === 'boss' ? levelWarlord(run.level) : null;
+  const warded = isWarded(run, f);
   const recoil = fx.foeRecoil.get(f) ?? 0;
   const dd = d + recoil;
   const p = proj(W, H, LANES[f.lane], dd);
@@ -412,7 +415,7 @@ function drawFoe(vp: Viewport, run: RunState, fx: RenderFxView, f: Foe, d: numbe
     ctx.moveTo(poleX, poleBaseY);
     ctx.lineTo(poleX, poleBaseY - poleH);
     ctx.stroke();
-    ctx.fillStyle = f.archetype === 'boss' ? '#8b1e16' : ENEMY;
+    ctx.fillStyle = lord?.color ?? ENEMY;
     ctx.beginPath();
     ctx.moveTo(poleX, poleBaseY - poleH + h * p.s * 0.05);
     ctx.lineTo(poleX + h * p.s * 0.85, poleBaseY - poleH + h * p.s * 0.24 + wave);
@@ -433,7 +436,18 @@ function drawFoe(vp: Viewport, run: RunState, fx: RenderFxView, f: Foe, d: numbe
     const pp = proj(W, H, q.x, dd + q.d);
     const frame = Math.floor(now * (f.big ? 4 : 9) + q.i * 1.7) % FRAMES;
     const jitter = flashing ? rand(-1, 1) * 2 : 0;
-    drawSoldier(ctx, SOLDIER, true, foeTier(f), frame, pp.sx + jitter, pp.sy, h * pp.s, 1, 0, undefined, f.archetype);
+    drawSoldier(ctx, SOLDIER, true, foeTier(f), frame, pp.sx + jitter, pp.sy, h * pp.s, 1, 0, undefined, f.archetype, run.level.warlord);
+  }
+  if (warded) {
+    // The Ironwall's shield wall: a steel dome that drops with the last flank.
+    ctx.beginPath();
+    ctx.ellipse(p.sx, p.sy, hw * p.s * 0.34, h * p.s * 1.25, 0, Math.PI, Math.PI * 2);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(150,164,182,0.24)';
+    ctx.fill();
+    ctx.strokeStyle = '#55606e';
+    ctx.lineWidth = Math.max(2, 3.4 * p.s);
+    ctx.stroke();
   }
   if (flashing) {
     ctx.globalCompositeOperation = 'lighter';
@@ -457,10 +471,10 @@ function drawFoe(vp: Viewport, run: RunState, fx: RenderFxView, f: Foe, d: numbe
   const countFs = Math.max(12, h * p.s * 0.3);
   const countY = by + bh + 2 + countFs * 0.55;
   text(ctx, String(n), p.sx, countY, countFs, INK);
-  const tag = f.archetype ? ARCH_TAG[f.archetype] : undefined;
+  const tag = lord ? `${lord.short.toUpperCase()}${warded ? ' · SHIELDED' : ''}` : f.archetype ? ARCH_TAG[f.archetype] : undefined;
   if (tag && (f.big || d < 65)) {
     const tagFs = Math.max(9, h * p.s * 0.19);
-    text(ctx, tag, p.sx, countY + countFs * 0.5 + tagFs * 0.6, tagFs, f.archetype === 'boss' ? '#8b1e16' : '#5a5346');
+    text(ctx, tag, p.sx, countY + countFs * 0.5 + tagFs * 0.6, tagFs, lord?.color ?? '#5a5346');
   }
   ctx.globalAlpha = 1;
 }
@@ -910,12 +924,13 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
     text(ctx, `DODGE BONUS ${run.fury.toFixed(1)}s`, px + panelW / 2, buffY + pillH / 2, Math.max(10, subFs * 0.85), '#255a34');
   }
 
+  const lord = levelWarlord(run.level);
   let left = 0;
   for (const f of run.level.finale) left += foeCount(f);
   const ew = Math.min(u * 0.3, narrow ? W * 0.34 : u * 0.3);
   const ex0 = W - ew - px;
   panel(ctx, ex0, py, ew, rowH * 1.9);
-  text(ctx, run.level.boss ? 'WARLORD' : 'ENEMY ARMY', ex0 + ew / 2, py + rowH * 0.5, Math.min(u * 0.024, narrow ? 11 : 16), ENEMY);
+  text(ctx, lord ? lord.short.toUpperCase() : 'ENEMY ARMY', ex0 + ew / 2, py + rowH * 0.5, Math.min(u * 0.024, narrow ? 11 : 16), ENEMY);
   text(ctx, `${left}`, ex0 + ew / 2, py + rowH * 1.35, countFs, INK);
 
   if (run.phase === 'finale') {
@@ -927,7 +942,7 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
       const bw2 = Math.min(W * 0.72, u * 0.7);
       const bh2 = Math.min(54, u * 0.09);
       panel(ctx, W / 2 - bw2 / 2, H * 0.14 - bh2 / 2, bw2, bh2);
-      const title = run.level.boss ? `WARLORD CLASH · BATTLE ${run.level.battle}` : `FINAL CLASH · BATTLE ${run.level.battle}`;
+      const title = lord ? lord.name.toUpperCase() : `FINAL CLASH · BATTLE ${run.level.battle}`;
       text(ctx, title, W / 2, H * 0.14, Math.min(u * 0.04, 24), ENEMY);
       ctx.restore();
     } else if (!run.finished) {
@@ -935,7 +950,9 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
         ? 'INCOMING BARRAGE — STEER CLEAR!'
         : threats > 1
           ? `${threats} flanks firing — steer to an edge`
-          : 'FINALE: clear the remaining flanks';
+          : lord && (!lord.ward || run.level.finale.some((f) => isWarded(run, f)))
+            ? lord.hint
+            : 'FINALE: clear the remaining flanks';
       text(ctx, hint, W / 2, H * 0.21, Math.min(u * 0.032, narrow ? 14 : 21), run.barrage || threats > 1 ? ENEMY : '#8a5a10');
     }
   }
