@@ -1,7 +1,7 @@
 // Procedural art in a paper-and-ink style: flat colour fills, ink outlines, light hatching.
 // Everything is drawn once into offscreen canvases and cached.
 import { type Biome, type SceneryKind, BIOMES, ENEMY, INK, PAPER_LIGHT, PLAYER } from './biome';
-import { type RewardKind } from './run';
+import { type FoeArchetype, type RewardKind } from './run';
 
 /** Sprite kinds. Only 'phalanx' (the soldier) is used by the game. */
 type UnitType = 'phalanx';
@@ -339,70 +339,93 @@ const spriteCache = new Map<string, HTMLCanvasElement>();
 function weapon(g: CanvasRenderingContext2D, tier: number, x: number) {
   g.strokeStyle = INK;
   g.lineWidth = 2.6;
-  if (tier <= 1) {
-    // Spear, then a shorter javelin with a feathered tail.
-    const top = tier === 0 ? 14 : 30;
+  if (tier === 0) {
+    // Leather sling held aloft.
+    g.strokeStyle = '#7a5a3a';
+    g.lineWidth = 2.2;
+    g.beginPath();
+    g.moveTo(x - 4, 82);
+    g.quadraticCurveTo(x + 8, 56, x - 2, 42);
+    g.stroke();
+    g.fillStyle = '#5a5346';
+    g.beginPath();
+    g.arc(x - 2, 42, 3.6, 0, Math.PI * 2);
+    g.fill();
+  } else if (tier <= 2) {
+    // Tier 1: Spear; Tier 2: Legionary Pilum with weighted iron shank.
+    const top = tier === 1 ? 14 : 20;
     g.beginPath();
     g.moveTo(x, 100);
     g.lineTo(x, top);
     g.stroke();
+    if (tier === 2) {
+      g.strokeStyle = '#9aa4b2';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(x, 38);
+      g.lineTo(x, top);
+      g.stroke();
+    }
     g.beginPath();
     g.moveTo(x, top - 9);
     g.lineTo(x + 4, top + 1);
     g.lineTo(x - 4, top + 1);
     g.closePath();
     inked(g, '#e8e0c8', 1.8);
-    if (tier === 1) {
-      g.beginPath();
-      g.moveTo(x, 92);
-      g.lineTo(x + 5, 98);
-      g.moveTo(x, 92);
-      g.lineTo(x - 5, 98);
-      g.stroke();
-    }
-  } else if (tier === 2) {
+  } else if (tier === 3) {
+    // Composite recurve bow.
     g.beginPath();
     g.moveTo(x - 4, 36);
-    g.quadraticCurveTo(x + 13, 68, x - 4, 100);
+    g.quadraticCurveTo(x + 14, 68, x - 4, 100);
     g.stroke();
     g.lineWidth = 1.2;
     g.beginPath();
     g.moveTo(x - 4, 36);
     g.lineTo(x - 4, 100);
     g.stroke();
-  } else if (tier === 3) {
-    g.beginPath();
-    g.moveTo(x - 10, 66);
-    g.lineTo(x + 10, 66);
-    g.stroke();
-    g.lineWidth = 3.4;
-    g.beginPath();
-    g.moveTo(x, 58);
-    g.lineTo(x, 92);
-    g.stroke();
   } else {
+    // Tier 4: Heavy Scorpion bolt-thrower.
+    g.beginPath();
+    g.moveTo(x - 11, 64);
+    g.lineTo(x + 11, 64);
+    g.stroke();
     g.lineWidth = 3.6;
     g.beginPath();
-    g.moveTo(x - 4, 94);
-    g.lineTo(x + 3, 38);
-    g.stroke();
-    g.lineWidth = 2;
-    g.beginPath();
-    g.moveTo(x - 8, 82);
-    g.lineTo(x + 2, 86);
+    g.moveTo(x, 54);
+    g.lineTo(x, 92);
     g.stroke();
   }
 }
 
 /** A cached soldier frame. Player units are seen from behind, enemies from the front. */
-export function soldierSprite(_type: UnitType, enemy: boolean, tier: number, frame: number, plume = '#d9a441'): HTMLCanvasElement {
+export function soldierSprite(
+  _type: UnitType,
+  enemy: boolean,
+  tier: number,
+  frame: number,
+  plume = '#d9a441',
+  archetype: FoeArchetype = 'soldier',
+): HTMLCanvasElement {
   const t = Math.max(0, Math.min(4, tier));
   const f = ((frame % FRAMES) + FRAMES) % FRAMES;
-  const key = `${enemy ? 1 : 0}|${t}|${f}|${enemy ? '' : plume}`;
+  const arch = enemy ? archetype : 'soldier';
+  const key = `${enemy ? 1 : 0}|${t}|${f}|${enemy ? arch : plume}`;
   const hit = spriteCache.get(key);
   if (hit) return hit;
   const [c, g] = make(SPRITE_W, SPRITE_H);
-  const team = enemy ? ENEMY : PLAYER;
+  const team = enemy
+    ? arch === 'raider'
+      ? '#9e2a1b'
+      : arch === 'skirmisher'
+        ? '#b85d28'
+        : arch === 'boss'
+          ? '#8b1e16'
+          : ENEMY
+    : t === 0
+      ? '#526494'
+      : t === 4
+        ? '#263466'
+        : PLAYER;
   const ph = (f / FRAMES) * Math.PI * 2;
   const bob = Math.abs(Math.sin(ph)) * 2.5;
   const step = Math.sin(ph) * 4;
@@ -429,14 +452,34 @@ export function soldierSprite(_type: UnitType, enemy: boolean, tier: number, fra
   g.quadraticCurveTo(54, 68 - bob, 52, 92 - bob);
   g.closePath();
   inked(g, team, 2.6);
+  if ((enemy && arch === 'boss') || (!enemy && t >= 3)) {
+    g.strokeStyle = '#e8b94a';
+    g.lineWidth = 2.4;
+    g.strokeRect(33, 66 - bob, 14, 12);
+  } else if (!enemy && t === 2) {
+    g.strokeStyle = '#b8c0ce';
+    g.lineWidth = 2.2;
+    g.strokeRect(33, 66 - bob, 14, 11);
+  }
   hatch(g, 40, 70 - bob, 4, 14, 3.5, 0.3);
-  g.beginPath();
-  g.arc(27, 76 - bob, 10, 0, Math.PI * 2);
-  inked(g, enemy ? '#e6a08c' : '#6f82c4', 2.4);
-  g.beginPath();
-  g.arc(27, 76 - bob, 3.2, 0, Math.PI * 2);
-  g.fillStyle = INK;
-  g.fill();
+  if ((enemy && arch === 'shield') || (!enemy && t === 2)) {
+    // Tall rectangular tower shield / legionary scutum.
+    g.beginPath();
+    g.roundRect(16, 56 - bob, 18, 30, 3);
+    inked(g, enemy ? '#b8b2a2' : '#7b8ecc', 2.4);
+    g.strokeStyle = enemy ? '#6b6458' : '#e8b94a';
+    g.lineWidth = 2;
+    g.strokeRect(19, 60 - bob, 12, 22);
+  } else {
+    const rShield = !enemy && t === 0 ? 7.5 : !enemy && t === 4 ? 11 : 10;
+    g.beginPath();
+    g.arc(27, 76 - bob, rShield, 0, Math.PI * 2);
+    inked(g, enemy ? '#e6a08c' : t === 0 ? '#a88a58' : t === 4 ? '#d9a441' : '#6f82c4', 2.4);
+    g.beginPath();
+    g.arc(27, 76 - bob, 3.2, 0, Math.PI * 2);
+    g.fillStyle = INK;
+    g.fill();
+  }
   // Head and helmet.
   g.beginPath();
   g.arc(40, 52 - bob, 11, 0, Math.PI * 2);
@@ -445,17 +488,44 @@ export function soldierSprite(_type: UnitType, enemy: boolean, tier: number, fra
   g.arc(40, 49 - bob, 11.6, Math.PI * 1.05, Math.PI * 1.95);
   g.lineTo(40, 49 - bob);
   g.closePath();
-  inked(g, INK, 1.6);
+  inked(g, arch === 'skirmisher' || (!enemy && t === 0) ? '#5f4b36' : !enemy && t === 4 ? '#c99738' : INK, 1.6);
+  if (enemy && arch === 'raider') {
+    g.strokeStyle = '#ece5d2';
+    g.lineWidth = 2.6;
+    g.beginPath();
+    g.moveTo(31, 44 - bob);
+    g.quadraticCurveTo(25, 34 - bob, 29, 28 - bob);
+    g.moveTo(49, 44 - bob);
+    g.quadraticCurveTo(55, 34 - bob, 51, 28 - bob);
+    g.stroke();
+  } else if (enemy && arch === 'boss') {
+    g.fillStyle = '#e8b94a';
+    g.beginPath();
+    g.moveTo(30, 39 - bob);
+    g.lineTo(34, 28 - bob);
+    g.lineTo(40, 36 - bob);
+    g.lineTo(46, 28 - bob);
+    g.lineTo(50, 39 - bob);
+    g.closePath();
+    inked(g, '#e8b94a', 1.8);
+  }
   if (enemy) {
     g.fillStyle = INK;
     g.fillRect(35, 53 - bob, 2.6, 2.6);
     g.fillRect(43, 53 - bob, 2.6, 2.6);
-  } else {
+  } else if (t >= 1) {
+    // Plume grows from a short tuft (tier 1) to a full Spartan crest (tier 4).
     g.beginPath();
-    g.moveTo(40, 38 - bob);
-    g.quadraticCurveTo(46, 30 - bob, 42, 24 - bob);
+    if (t >= 4) {
+      g.moveTo(34, 38 - bob);
+      g.quadraticCurveTo(42, 22 - bob, 48, 35 - bob);
+      g.lineWidth = 5;
+    } else {
+      g.moveTo(40, 38 - bob);
+      g.quadraticCurveTo(46, 30 - bob, 42, (t >= 3 ? 22 : 26) - bob);
+      g.lineWidth = t >= 3 ? 4 : 3;
+    }
     g.strokeStyle = plume;
-    g.lineWidth = 3.2;
     g.stroke();
   }
   spriteCache.set(key, c);
@@ -475,8 +545,9 @@ export function drawSoldier(
   alpha = 1,
   lie = 0,
   plume?: string,
+  archetype?: FoeArchetype,
 ) {
-  const img = soldierSprite(type, enemy, tier, frame, plume);
+  const img = soldierSprite(type, enemy, tier, frame, plume, archetype);
   const w = (height * SPRITE_W) / SPRITE_H;
   const feet = (SPRITE_FEET / SPRITE_H) * height;
   g.globalAlpha = alpha;
@@ -490,6 +561,35 @@ export function drawSoldier(
     g.drawImage(img, x - w / 2, y - feet, w, height);
   }
   g.globalAlpha = 1;
+}
+
+/** Draw the commander's standard fluttering at the front of the player's squad. */
+export function drawCommanderBanner(g: CanvasRenderingContext2D, x: number, y: number, h: number, color: string, now: number) {
+  const poleH = h * 1.45;
+  const wave = Math.sin(now * 6) * h * 0.08;
+  g.save();
+  g.strokeStyle = INK;
+  g.lineWidth = Math.max(2, h * 0.055);
+  g.beginPath();
+  g.moveTo(x, y);
+  g.lineTo(x, y - poleH);
+  g.stroke();
+  g.fillStyle = color;
+  g.beginPath();
+  g.moveTo(x, y - poleH + h * 0.05);
+  g.lineTo(x + h * 0.65, y - poleH + h * 0.22 + wave);
+  g.lineTo(x + h * 0.48, y - poleH + h * 0.36 + wave * 0.6);
+  g.lineTo(x + h * 0.65, y - poleH + h * 0.5 + wave);
+  g.lineTo(x, y - poleH + h * 0.55);
+  g.closePath();
+  g.fill();
+  g.stroke();
+  g.fillStyle = '#f1d98a';
+  g.beginPath();
+  g.arc(x, y - poleH, Math.max(2.5, h * 0.07), 0, Math.PI * 2);
+  g.fill();
+  g.stroke();
+  g.restore();
 }
 
 // ---------------------------------------------------------------- icons

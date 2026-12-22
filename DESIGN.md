@@ -8,49 +8,58 @@ Single-player only. No PvP, co-op, monetization, ads or timers. See [RESEARCH.md
 3. **Honest game.** What the trailer shows is the game.
 
 ## Structure
-- Roguelike runs: a chain of battles (a branching node map is planned, not built yet).
-- Meta-progression is unlocks only. No permanent stat boosts.
+- Roguelike runs: a 5-stage branching campaign map (`src/map.ts`) ending at a **Warlord** boss, with optional **Endless** mode after clearing the campaign (a Warlord returns every 5th battle). The map draws the roads between nodes and shows each battle's scouted army size. Node types: **March**, **Hold Bridge**, **Elite Clash** (stronger foes, extra perk draft), **War Camp** (reinforce, expand cap, or forge), and **Outpost** (tactical dilemma events).
+- Meta-progression is unlocks only (`src/storage.ts`): reaching Battle 4 or winning a campaign unlocks commander **Valeria (Siege Engineer)** and extra perks (**Gate Breaker**, **War Chest**); winning a campaign unlocks **Hard Campaign** (+20% foes). No permanent stat boosts.
 - Losing a battle ends the run. The army carries over between battles, losses included.
 
 ## The battle: one continuous run
 No formation screen and no separate clash. Everything happens while you run.
 
 - **Steer** left/right (arrows, A/D or drag) through three lanes in a pseudo-3D view.
-- **One kind of soldier** for now. Unit types, heroes and per-run perks are planned for later (see Open questions).
-- **Gates** are x2, x3 or +N, or a red gate that subtracts. Some gates are guarded by a foe group standing in front of them.
-- **Capacity (leadership):** the legion holds at most 120 soldiers in battle 1 (+40 each battle). Gates cannot grow it past that, so the army can't snowball to thousands.
-- **Auto-fire:** the squad shoots at the nearest foe ahead in (or near) your lane. Steering aims.
-- **Foes on the lane** are small groups with HP. They walk toward you and shoot when close. Kill them before they reach you. A foe that arrives alive crashes into your ranks and kills units.
-- **Spoils:** beating a foe group before the finale sends 40% of its size over to your side as recruits (at least 2, never past capacity). Auto-fire prefers a foe group already close enough to hurt you over a barrel or anything farther away, so barrels in front of a foe don't soak up your shots.
-- **Barrels** come in pairs in different lanes, each with an HP number and a plate saying what it gives. **Recruits** (+N soldiers) are cheap to crack; **weapons** (Spears > Javelins > Longbows > Crossbows > Rifles, each a damage multiplier that also changes the shots) and **armour** (less damage taken) have far more HP. You only have time to shoot one, so lane choice is a trade-off between a quick reinforcement and a slower upgrade.
-- **Skills** (keys 1/2): Battle Cry (+40% damage, 5s) and Shield Wall (-40% damage taken, 5s), on cooldowns.
-- **Finale:** the run ends at an enemy army split into three groups, one per lane. You stop in front of them and fight live. They shoot back, more of them the more lanes you overlap, so you can also dodge toward an edge. Kill all three groups to win.
+- **Commanders & Perks** (`src/sim.ts`): pick a commander at run start (**Marcus** Phalanx Bulwark, **Lyra** Hawkeye Archer, **Darius** Chariot Outrider, or unlockable **Valeria** Siege Engineer), each with starting bonuses, a passive, and customized skills. Draft per-run perks after victories.
+- **Gates** are at most one guarded multiplier gate per battle (on row 3 or 4; `×2` in battle 1, `×1.5` after), `+N` gates, or red `-N` gates. Some gates are guarded by a foe group standing in front of them (`z - 11`). **Chargeable gates** (marked `▲ SHOOT` with an overall progress bar up to `MAX`) tick upward when shot and can flip from red to positive.
+- **Capacity (leadership):** the legion holds at most 120 soldiers in battle 1 (+100 each battle). Gates cannot grow it past that, so the army can't snowball to thousands.
+- **Auto-fire:** the squad shoots at the nearest foe, barrel, or chargeable gate ahead in (or near) your lane (`squadRange`: 22 to 32 by troop rank, drawn as a dotted line across the road) so shots never pass through a closer barrel and enemies close into range. Steering aims.
+- **Foes on the lane** include standard soldiers, fast **Raiders** (heavy crash), armoured **Shieldbearers** (high defense), and long-range **Skirmishers** (they outrange everything below Imperial Archers). Kill them before they reach you or they crash into your ranks.
+- **Spoils:** beating a foe group before the finale sends 25% of its size over to your side as recruits (at least 2, never past capacity).
+- **Barrels** come in pairs in different lanes, each with an HP number and a plate saying what it gives: **Recruits** (+N soldiers), **Weapons & Troop Ranks** (Ancient Era: **Levy Slingers** Sling > **Militia Spearmen** Spears > **Legionaries** Pila > **Imperial Archers** Composite Bows > **Spartan Elite** Scorpion Bolts), **Armour** (less damage taken), **Capacity** (+cap), **Volley** (+fire rate, stacks past tier 4; a weapon barrel turns into +15% Volley once you carry the best weapon), or **Aegis** (temporary overshield hits).
+- **Troop ranks** each add a trait and keep the ones below: Spearmen **Brace** (half crash damage), Legionaries **Pierce** (50% damage to the next group in the lane), Imperial Archers **Arrow Rain** (25% to the nearest group in every other lane), Spartan Elite **Elite** (ignores armour, -20% damage taken). Weapon barrels only appear in odd battles, so a new rank is an event.
+- **Armour** cuts 11% off all damage per tier.
+- **Skills** (keys 1/2): Battle Cry (+damage, 5s) and Shield Wall (-damage taken, 5s), customized per commander, on cooldowns, with active buff pills below the squad HUD.
+- **Field Guide** (`? Guide` / `H` key): explains Armour vs. Aegis, Ancient Era troop/weapon ranks, chargeable gates, skills, and enemy archetypes.
+- **Finale & Bosses:** the run ends at an enemy army split into three groups, one per lane. You stop in front of them and fight live. Telegraphed **lane barrages** force you to keep steering out of danger; the Battle 5 **Warlord** fires wider two-lane barrages and summons Raider reinforcements.
 - **Scouting:** the enemy army size is shown at the start.
 
 ## Battle modes
 - **March** (odd battles): the squad advances through a static world, forest on both sides.
-- **Hold the line** (even battles): the squad stands still on a stone bridge while gates, barrels and the finale army slide in down the lanes and foe groups charge faster than the scroll (`HOLD_SCROLL`, `HOLD_CHARGE` in `run.ts`). The ground is static, so you read the incoming wave and choose which lane to stand in. Inspired by Total Battle's ads. `generateLevel(battle, seed, mode)`; `?battle=N` in the URL jumps to a battle for testing. Hold battles are not yet balanced with `scripts/balance.ts`.
+- **Hold the line** (even battles): the squad stands still on a stone bridge while gates, barrels and the finale army slide in down the lanes and foe groups charge faster than the scroll (`HOLD_SCROLL`, `HOLD_CHARGE` in `run.ts`). The ground is static, so you read the incoming wave and choose which lane to stand in. Inspired by Total Battle's ads. `generateLevel(battle, seed, mode)`; `?battle=N` in the URL jumps to a battle for testing and never touches the save or unlocks. `?seed=N` starts that seed, or resumes it if it is the saved run.
 
 ## After a win
 Survivors carry over. Pick 1 of 3 rewards (capacity, soldiers, armour or the next weapon). The next battle has a bigger finale army.
 
 ## Tuning (see `scripts/balance.ts`)
-Greedy gate-picking bots win about 81% / 86% / 48% of march battles 1-3 (hold: 81% / 85% / 39%). Driving straight down the middle wins about 70% / 64% / 40% (hold: 59% / 55% / 18%). Squad damage has a 1.6x bonus (`SQUAD_DPS_BONUS`). The bots never choose between barrel pairs on purpose, so the weapon/armour trade-off is not measured. Bots don't aim, steer to dodge foes or time skills well, so a skilled player should beat these numbers; check by playtesting.
+Targets: foes should live long enough to shoot back, the legion should fill up late in a battle, and every upgrade should be felt.
+
+A fresh squad wins battle 1 (greedy 100% / 99% march / hold, barrel-aware 95% / 90%, straight down the middle 21% / 15%) and almost never a later one: the army carries over. `scripts/balance.ts campaign` and `hard` walk the real map with random routes, camps, events and rewards. Clear rates (Marcus / Lyra / Darius / Valeria):
+
+| Bot | Normal | Hard |
+| --- | --- | --- |
+| Barrel-aware | 78 / 76 / 84 / 85% | 51 / 57 / 48 / 54% |
+| Greedy | 49 / 50 / 49 / 55% | 30 / 29 / 24 / 30% |
+
+Battle 3 is the first real test (`BATTLE_3_EXTRA`): barrel-aware bots win it 84-97% on Normal and 53-74% on Hard, where it is deliberately tougher than battle 4. Finales last about 8-20 seconds. In Endless the finale army also multiplies by `ENDLESS_GROWTH` each battle.
 
 ## Feedback and polish
-Projectiles follow the current weapon (javelins, arcing arrows, bolts, rifle tracers), hit sparks and flashes, foe groups thinning as they take damage, KO bursts, units tumbling away when you lose them, screen shake and a red vignette on damage, confetti on gates, a crowd pop on growth, scenery and walls, synthesized sound effects (M mutes).
+Projectiles follow the current weapon (javelins, arcing arrows, bolts, rifle tracers), hit sparks and flashes, foe groups thinning as they take damage, KO bursts, units tumbling away when you lose them, screen shake and a red vignette on damage, confetti on gates, a crowd pop on growth, commander banners, scenery and bridge parapets, and synthesized WebAudio sound effects with weapon-specific shots and filtered noise (M mutes).
 
 ## Art and tech
-- **Hybrid look: ink-and-paper tactical map with flat colour.** A cream paper road with a dashed lane lines and bold ink edges; flat colour fills with ink outlines and light hatching on units, gates, barrels and scenery; you play indigo, enemies are vermilion. The land beside the road is washed in a flat **biome** colour with contour-style banding, and scenery is drawn as map symbols. Biomes cycle per battle (`src/biome.ts`: Meadow, Dunes, Tundra, Gorge, Ember fields) and change the wash, scenery and gate colour while the paper and ink stay fixed, so the game keeps a recognisable identity but varies. Everything is generated in code (`src/art.ts`), no image files. Origin: deliberately not a copy of Total Battle's ads.
-- TypeScript + Vite + canvas. The simulation (`src/run.ts`, `src/sim.ts`) is pure and tested with vitest.
+- **Hybrid look: ink-and-paper tactical map with flat colour.** A cream paper road with a dashed lane lines and bold ink edges; flat colour fills with ink outlines and light hatching on units, gates, barrels and scenery; you play indigo, enemies are vermilion. The land beside the road is washed in a flat **biome** colour with contour-style banding, and scenery is drawn as map symbols. Biomes cycle per battle (`src/biome.ts`: Meadow, Dunes, Tundra, Gorge, Ember fields). Everything is generated in code (`src/art.ts`), no image files.
+- TypeScript + Vite + canvas. Pure simulation & map logic (`src/sim.ts`, `src/run.ts`, `src/map.ts`) is tested with vitest; rendering/FX/UI/storage live in `src/render.ts`, `src/fx.ts`, `src/ui.ts`, `src/storage.ts`, and `src/main.ts`.
 - Commands: `npm run dev`, `npm run typecheck`, `npm test`, `npm run build`.
 
 ## Eras (planned)
 Ancient first. Later eras add new units, gear and a twist each (for example chariot-only gates).
 
 ## Open questions
-- Branching node map: what node types come first (elite, camp with healing, event, boss)?
-- Is the finale too slow to read? Consider fewer, bigger groups or a short intro pan.
-- Do hero skills need more variety, or a per-run hero choice?
-- Heroes and per-run perks: pick a hero or perk at the start of a run and another after each node. Unit types (phalanx, archers, chariots) could return as perks or hero-specific troops; the sprites still exist in `art.ts`.
-- More barrel prizes: fire rate, area damage, shields, healing. Rifles are the top weapon for now.
+- Should Endless Warlords gain modifiers, or should there be ascensions beyond Hard Campaign?
+- What unit-type perks (archers, chariots) could join the perk pool next?
