@@ -578,7 +578,8 @@ export function showHelp(root: HTMLElement, onClose: () => void) {
         <ul class="guide-list">
           <li><b>Steer:</b> ← → / A D or drag. Auto-fire hits the nearest target in your lane.</li>
           <li><b>Skills (1 &amp; 2):</b> Dashed rings around your squad and buff pills below the HUD show active skill timers.</li>
-          <li><b>Chargeable Gates (▲ SHOOT):</b> Fire at marked red gates to tick them up and flip them positive (up to <b>MAX</b>).</li>
+          <li><b>Chargeable Gates (▲ SHOOT):</b> Fire at marked red gates to tick them up and flip them positive. The board shows the full prize, which always beats the <b>+</b> gates beside it.</li>
+          <li><b>Hold the line:</b> You stand still and foes charge in waves of two groups. Break the first, then turn to the second or slip into the open lane.</li>
           <li><b>Weapon barrels</b> give Volley fire rate once you carry the best weapon.</li>
           <li><b>Foes:</b> <b>Raiders</b> charge fast and crash hard; <b>Shields</b> have heavy armour; <b>Skirmishers</b> outrange everything below Imperial Archers.</li>
           <li><b>Warlords:</b> ${Object.values(WARLORDS).map((w) => `<b>${w.name}</b>: ${w.desc}`).join('; ')}.</li>

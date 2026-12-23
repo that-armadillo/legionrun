@@ -1,5 +1,6 @@
 // Bot win rates. Parts run on their own, so they can go in parallel:
 //   npx tsx scripts/balance.ts fresh | campaign | hard     (no argument runs all three)
+// campaign and hard also take one bot: greedy | barrelAware
 import { CAP_PER_BATTLE, HEROES, PERKS, type Squad, WEAPONS, cloneSquad, createHeroSquad, newSquad } from '../src/sim';
 import { type Mode, barrelAwareLane, generateLevel, greedyLane, mulberry32, simulateRun } from '../src/run';
 import { generateCampaignMap, getAvailableNodes, getCampOptions, getEventForNode, selectMapNode } from '../src/map';
@@ -61,6 +62,7 @@ function campaign(hard: boolean) {
     ['greedy', greedyLane],
     ['barrelAware', barrelAwareLane],
   ] as const) {
+    if (process.argv[3] && process.argv[3] !== name) continue;
     for (const hero of HEROES) {
       const fought = new Array(LAST + 1).fill(0);
       const won = new Array(LAST + 1).fill(0);

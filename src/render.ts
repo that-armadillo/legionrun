@@ -8,6 +8,7 @@ import {
   type RunState,
   FOE_WIDTH,
   LANES,
+  chargePrize,
   effectiveGate,
   isWarded,
   levelWarlord,
@@ -598,11 +599,35 @@ function drawGate(vp: Viewport, run: RunState, fx: RenderFxView, g: Gate, d: num
       ctx.fillRect(l.sx + pw * 0.6, top + ch - Math.max(3, h * 0.08), w - pw * 1.2, Math.max(3, h * 0.065));
       ctx.fillStyle = '#f1d98a';
       ctx.fillRect(l.sx + pw * 0.6, top + ch - Math.max(3, h * 0.08), (w - pw * 1.2) * pFrac, Math.max(3, h * 0.065));
-      if (d < 85 && w > 34) {
-        text(ctx, '▲ SHOOT', (l.sx + r.sx) / 2, top + ch * 0.19, Math.max(8, h * 0.14), '#fff4d6');
+    }
+    // The tag hangs on its own board above the beam, clear of the number.
+    if (d < 85 && w > 34) {
+      const prize = `+${chargePrize(g, run.squad)}`;
+      let label = maxed ? 'MAX' : `▲ SHOOT → ${prize}`;
+      const bh = Math.max(13, h * 0.24);
+      let size = Math.max(9, bh * 0.66);
+      ctx.font = `800 ${size}px 'Trebuchet MS', system-ui, sans-serif`;
+      const room = w * 1.04 - bh * 0.5;
+      let tw = ctx.measureText(label).width;
+      if (tw > room && !maxed) {
+        // Narrow screens and far gates: the prize matters more than the word.
+        label = `▲ ${prize}`;
+        tw = ctx.measureText(label).width;
       }
-    } else if (d < 85 && w > 34) {
-      text(ctx, 'MAX', (l.sx + r.sx) / 2, top + ch * 0.19, Math.max(8, h * 0.14), '#f1d98a');
+      if (tw > room) size *= room / tw;
+      const bw = Math.min(w * 1.04, Math.max(w * 0.5, tw + bh * 0.7));
+      const by = top - bh - Math.max(2, h * 0.05);
+      ctx.fillStyle = maxed ? '#f1d98a' : INK;
+      roundRect(ctx, (l.sx + r.sx) / 2 - bw / 2, by, bw, bh, 3);
+      ctx.fill();
+      ctx.strokeStyle = INK;
+      ctx.lineWidth = Math.max(1.5, 2 * l.s);
+      ctx.stroke();
+      ctx.font = `800 ${size}px 'Trebuchet MS', system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = maxed ? INK : '#f1d98a';
+      ctx.fillText(label, (l.sx + r.sx) / 2, by + bh * 0.54);
     }
   }
   ctx.globalAlpha = 1;
@@ -660,6 +685,25 @@ function layoutCrowd(run: RunState): CrowdPoint[] {
   return pts;
 }
 
+/** The count plate fades out while a gate's label passes behind it, so the two numbers never overlap. */
+function plateAlpha({ W, H }: Viewport, run: RunState, x: number, y: number): number {
+  const u = unit(W, H);
+  let alpha = 1;
+  for (const g of run.level.gates) {
+    const d = g.z - run.z;
+    if (g.done || d < 0.3 || d > 40) continue;
+    const l = proj(W, H, LANES[g.lane] - 0.3, d);
+    const r = proj(W, H, LANES[g.lane] + 0.3, d);
+    if (r.sx < x - u * 0.06 || l.sx > x + u * 0.14) continue;
+    const h = u * 0.19 * l.s;
+    const top = l.sy - h * 1.4;
+    const bottom = l.sy - h * 0.42;
+    const gap = Math.max(top - (y + u * 0.03), y - u * 0.03 - bottom);
+    alpha = Math.min(alpha, Math.max(0, Math.min(1, gap / (u * 0.03))));
+  }
+  return alpha;
+}
+
 export function drawCrowd(vp: Viewport, run: RunState, fx: RenderFxView, now: number) {
   const { ctx, W, H } = vp;
   const u = unit(W, H);
@@ -706,6 +750,8 @@ export function drawCrowd(vp: Viewport, run: RunState, fx: RenderFxView, now: nu
   // Above the commander's flag, so the count never covers it.
   const top = lead.sy - sh * 1.85;
   const shieldHits = Math.ceil(run.shield / SOLDIER_STATS.hp - 1e-9);
+  ctx.save();
+  ctx.globalAlpha = plateAlpha(vp, run, lead.sx, top);
   panel(ctx, lead.sx - u * 0.06, top - u * 0.03, u * 0.12, u * 0.06);
   text(ctx, String(sum), lead.sx, top, u * 0.045 * (1 + fx.crowdPop * 0.25), sum >= run.squad.cap ? '#8a5a10' : INK);
   if (shieldHits > 0) {
@@ -721,6 +767,7 @@ export function drawCrowd(vp: Viewport, run: RunState, fx: RenderFxView, now: nu
     drawHudIcon(ctx, 'shield', sx + shBadge * 0.42, top, shBadge * 0.56);
     text(ctx, String(shieldHits), sx + shBadge * 0.8 + (sw - shBadge * 0.8) * 0.45, top, u * 0.026, '#2a6f8a');
   }
+  ctx.restore();
   if (run.skills.cry.active > 0) {
     ctx.save();
     ctx.strokeStyle = `rgba(232,160,74,${0.55 + 0.3 * Math.sin(now * 14)})`;
@@ -750,16 +797,20 @@ export function drawTargetMark(vp: Viewport, run: RunState, fx: RenderFxView, no
   const sh = soldierH(W, H);
   if (run.targetGate && !run.targetGate.done) {
     const g = run.targetGate;
-    const p = proj(W, H, LANES[g.lane], g.z - run.z);
-    const rx = hw * p.s * 0.24;
-    const cy = p.sy - sh * p.s * 0.7;
+    // Frame the gate instead of circling it, so the mark never crosses the number.
+    const l = proj(W, H, LANES[g.lane] - 0.33, g.z - run.z);
+    const r = proj(W, H, LANES[g.lane] + 0.33, g.z - run.z);
+    const gh = unit(W, H) * 0.19 * l.s * 1.16;
     ctx.save();
     ctx.strokeStyle = '#f1d98a';
-    ctx.lineWidth = Math.max(2, 3 * p.s);
+    ctx.lineWidth = Math.max(2, 3 * l.s);
     ctx.setLineDash([8, 6]);
     ctx.lineDashOffset = -now * 24;
     ctx.beginPath();
-    ctx.ellipse(p.sx, cy, rx, rx * 0.5, 0, 0, Math.PI * 2);
+    ctx.moveTo(l.sx, l.sy - gh);
+    ctx.lineTo(l.sx, l.sy);
+    ctx.lineTo(r.sx, r.sy);
+    ctx.lineTo(r.sx, r.sy - gh);
     ctx.stroke();
     ctx.restore();
     return;
