@@ -27,6 +27,9 @@ import {
   simulateRun,
   squadDps,
   startRun,
+  CHARGE_PRIZE,
+  FOE_WAKE,
+  HOLD_WAVES,
 } from './run';
 import { type WarlordId, WARLORDS, WARLORD_IDS, warlordFor } from './warlords';
 import { generateCampaignMap, getAvailableNodes, getCampOptions, getEventForNode, selectMapNode } from './map';
@@ -319,6 +322,64 @@ describe('hold mode', () => {
     }
     expect(finished).toBe(30);
     expect(wins).toBeGreaterThan(5);
+  });
+});
+
+describe('hold waves', () => {
+  it('keeps the fighting going until the finale', () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const s = startRun(generateLevel(2, seed, 'hold'), { ...newSquad(2), count: 110 });
+      let last = 0;
+      let longest = 0;
+      while (s.phase === 'run' && !s.finished) {
+        advanceRun(s, 1 / 30, 0);
+        if (s.level.foes.some((f) => f.alive && f.z - s.z < 26)) last = s.t;
+        longest = Math.max(longest, s.t - last);
+      }
+      expect(longest).toBeLessThan(6);
+    }
+  });
+
+  it('every wave is two groups in different lanes, announced once', () => {
+    const level = generateLevel(4, 7, 'hold');
+    for (let w = 1; w <= HOLD_WAVES; w++) {
+      const lanes = level.foes.filter((f) => f.wave === w).map((f) => f.lane);
+      expect(lanes.length).toBe(2);
+      expect(new Set(lanes).size).toBe(2);
+    }
+    const s = startRun(level, { ...newSquad(4), count: 300 });
+    const calls: string[] = [];
+    while (s.phase === 'run' && !s.finished) {
+      advanceRun(s, 1 / 30, 0);
+      calls.push(...s.popups.filter((p) => p.kind === 'wave').map((p) => p.text));
+    }
+    expect(calls).toEqual(['Wave 1 of 4', 'Wave 2 of 4', 'Wave 3 of 4', 'Last wave!']);
+    expect(generateLevel(4, 7, 'march').foes.some((f) => f.wave)).toBe(false);
+  });
+
+  it('foes wait until the squad is close', () => {
+    const far = makeFoe(FOE_WAKE + 30, 1, 5);
+    const near = makeFoe(FOE_WAKE - 5, 0, 5);
+    const s = startRun(arena([far, near], 200), squad(20));
+    advanceRun(s, 0.5, LANES[2]);
+    expect(far.z).toBe(FOE_WAKE + 30);
+    expect(near.z).toBeLessThan(FOE_WAKE - 5);
+  });
+});
+
+describe('charge prize', () => {
+  it('a fully charged gate always beats the + gates beside it, Gate Breaker included', () => {
+    for (let battle = 1; battle <= 6; battle++) {
+      for (let seed = 1; seed <= 40; seed++) {
+        const level = generateLevel(battle, seed);
+        startRun(level, { ...squad(20), perks: ['gate_sniper'] });
+        for (const g of level.gates.filter((x) => x.chargeable)) {
+          for (const o of level.gates.filter((x) => x.z === g.z && x.kind === 'add')) {
+            expect(g.maxValue).toBeGreaterThanOrEqual(Math.round(o.value * CHARGE_PRIZE));
+          }
+        }
+      }
+    }
   });
 });
 

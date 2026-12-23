@@ -30,14 +30,20 @@ export const FINALE_GAP = 11;
 export const FOE_SPEED = 1.8; // en-route foes walk toward the squad
 /** 'march': the squad runs through a static world. 'hold': the squad stands still and the world flows in. */
 export type Mode = 'march' | 'hold';
-export const HOLD_SCROLL = 5; // gates, barrels and the finale army slide in at this speed in hold mode
+export const HOLD_SCROLL = 6.5; // gates, barrels and the finale army slide in at this speed in hold mode
 /** The squad hits harder than foes of the same size, so fights are won, not just survived. */
 export const SQUAD_DPS_BONUS = 1.6;
 /** Beaten foe groups send this share of their size over to your side as recruits. */
 export const SPOILS_RATE = 0.25;
-export const HOLD_CHARGE = 3.4; // extra speed of foe groups in hold mode
+export const HOLD_CHARGE = 2.5; // extra speed of foe groups in hold mode
+/** Foes stand their ground until the squad is this close. Without it the whole road empties in the first half. */
+export const FOE_WAKE = 60;
+export const HOLD_WAKE = 45;
 
+/** Damage it takes to raise a chargeable gate by 1, unless the gate has its own cost. */
 export const GATE_CHARGE_HP = 10;
+/** A fully charged gate beats the best + gate beside it by this much, since charging costs you your shots. */
+export const CHARGE_PRIZE = 1.5;
 /** Share of a shot's damage that also lands on the next group in the lane, and on each other lane. */
 export const PIERCE_SHARE = 0.5;
 export const RAIN_SHARE = 0.25;
@@ -58,6 +64,8 @@ export interface Gate {
   chargeable?: boolean;
   chargeAcc?: number;
   startValue?: number;
+  /** Damage per point; grows with the battle so charging stays a commitment. */
+  chargeCost?: number;
   maxValue?: number;
 }
 export type RewardKind = 'atk' | 'def' | 'recruit' | 'cap' | 'rapid' | 'shield';
@@ -74,6 +82,8 @@ export interface Foe {
   alive: boolean;
   big: boolean; // part of the finale army
   archetype?: FoeArchetype;
+  /** Hold mode: which charge this group belongs to, counted from 1. */
+  wave?: number;
   /** A barrel: shoot it open to get this reward. It never moves or fights back. */
   reward?: { kind: RewardKind; amount: number };
 }
@@ -99,7 +109,7 @@ export interface Barrage {
 export interface RunPopup {
   text: string;
   good: boolean;
-  kind: 'gate' | 'pickup' | 'crash' | 'full' | 'rank';
+  kind: 'gate' | 'pickup' | 'crash' | 'full' | 'rank' | 'wave';
 }
 export type Phase = 'run' | 'finale' | 'won' | 'lost';
 export interface RunStats {
@@ -128,6 +138,8 @@ export interface RunState {
   barrageEvent: 'warn' | 'hit' | 'dodged' | null;
   /** Seconds spent in the finale. */
   finaleT: number;
+  /** Hold mode: the last wave that has started its charge. */
+  wave: number;
   /** Seconds left of the dodge bonus from Outrider Drill. */
   fury: number;
   blasts: Foe[]; // barrels that exploded this step
@@ -313,7 +325,7 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
     if (r === 2 || r === 5) {
       const sub = rowGates.find((g) => g.kind === 'sub');
       if (sub) {
-        makeChargeable(sub, Math.round(addBase * 1.4));
+        makeChargeable(sub, rowGates, battle);
       }
     }
     gates.push(...rowGates);
@@ -361,6 +373,26 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
     }
   }
   const length = FIRST_ROW_Z + (GATE_ROWS - 1) * ROW_GAP + 45;
+  if (mode === 'hold') {
+    // You cannot run at the enemy here, so they come at you: waves of two groups that leave one lane open.
+    // Own random stream, so the rest of the road is the same as in a march.
+    const waveRnd = mulberry32(seed * 5477 + battle * 31);
+    HOLD_WAVE_ROWS.forEach((r, i) => {
+      const z = FIRST_ROW_Z + (r + 0.56) * ROW_GAP;
+      const count = foeBase + 2 * r - 1;
+      const add = (lane: number, dz: number, share: number) => {
+        const f = makeFoe(z + dz, lane, Math.max(3, Math.round(count * share)), foeTier, false, pickArchetype(r));
+        f.wave = i + 1;
+        foes.push(f);
+      };
+      const first = foes.find((f) => !f.reward && f.z === z);
+      const others = shuffle([0, 1, 2].filter((l) => l !== first?.lane), waveRnd);
+      if (first) first.wave = i + 1;
+      else add(others.pop() as number, 0, 1);
+      // The second group trails the first, so there is time to break one and turn to the other.
+      add(others[0], 9, 0.7);
+    });
+  }
   const enemy = enemySetup(battle, opts);
   // The finale army stands in three groups, one per lane; one lane holds half of it.
   const weights = shuffle([0.5, 0.25, 0.25], rnd);
@@ -372,8 +404,25 @@ export function generateLevel(battle: number, seed: number, mode: Mode = 'march'
 
 const barricade = (squad: Squad): number => Math.max(6, Math.round(squad.count * 0.09));
 
-function makeChargeable(g: Gate, maxValue: number): void {
+/** Rows after which a hold battle sends a wave; the last one fills the wait before the finale army. */
+export const HOLD_WAVE_ROWS = [1, 3, 5, 6];
+export const HOLD_WAVES = HOLD_WAVE_ROWS.length;
+
+/**
+ * Damage per point of charge. Fitted to what carried-over armies deal on the way in, so a typical legion
+ * needs a bit over half of the approach to fill a gate, in every battle and early or late on the road.
+ */
+export function chargeCost(battle: number, z: number): number {
+  const row = (z - FIRST_ROW_Z) / ROW_GAP;
+  return Math.round(16 * battle ** 1.65 * (0.6 + 0.2 * row));
+}
+
+/** `row` is every gate in the same row: the prize is set against the best of them. */
+function makeChargeable(g: Gate, row: Gate[], battle: number): void {
   if (g.chargeable) return;
+  const best = Math.max(g.value, ...row.filter((o) => o !== g && o.kind === 'add').map((o) => o.value));
+  const maxValue = Math.round(best * CHARGE_PRIZE);
+  g.chargeCost = chargeCost(battle, g.z);
   g.chargeable = true;
   g.chargeAcc = 0;
   g.startValue = -g.value;
@@ -389,7 +438,7 @@ export function startRun(level: Level, squad: Squad): RunState {
   const summon = levelWarlord(level)?.summon;
   const startShieldHits = (squad.heroId === 'vanguard' ? 8 : 0) + (hasPerk(squad, 'aegis_start') ? barricade(squad) : 0);
   if (hasPerk(squad, 'gate_sniper')) {
-    for (const g of level.gates) if (g.kind === 'sub') makeChargeable(g, Math.round(g.value * 1.5));
+    for (const g of level.gates) if (g.kind === 'sub') makeChargeable(g, level.gates.filter((o) => o.z === g.z), level.battle);
   }
   return {
     level,
@@ -411,6 +460,7 @@ export function startRun(level: Level, squad: Squad): RunState {
     barrageCd: 3.2,
     barrageEvent: null,
     finaleT: 0,
+    wave: 0,
     fury: 0,
     blasts: [],
     bossSummonCd: summon?.first ?? 0,
@@ -424,6 +474,11 @@ export function startRun(level: Level, squad: Squad): RunState {
 /** The gate as this squad gets it: perks can raise the value of + gates. */
 export function effectiveGate(g: Gate, squad: Squad): Gate {
   return g.kind === 'add' && hasPerk(squad, 'gate_bonus') ? { ...g, value: Math.round(g.value * 1.3) } : g;
+}
+
+/** What a chargeable gate gives this squad when fully charged. */
+export function chargePrize(g: Gate, squad: Squad): number {
+  return effectiveGate({ ...g, kind: 'add', value: g.maxValue ?? 99 }, squad).value;
 }
 
 export function gateLabel(g: Gate): string {
@@ -742,8 +797,13 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
     }
   }
   // En-route foes walk toward the squad; the ones that reach it in its lane crash into it.
+  const wake = hold ? HOLD_WAKE : FOE_WAKE;
   for (const f of s.level.foes) {
-    if (f.alive && !f.reward) {
+    if (f.alive && !f.reward && f.z - s.z <= wake) {
+      if (f.wave && f.wave > s.wave) {
+        s.wave = f.wave;
+        s.popups.push({ text: f.wave === HOLD_WAVES ? 'Last wave!' : `Wave ${f.wave} of ${HOLD_WAVES}`, good: false, kind: 'wave' });
+      }
       f.z -= (FOE_SPEED + (hold ? HOLD_CHARGE : 0)) * archetypeMods(f.archetype).speedMul * dt;
     }
   }
@@ -770,8 +830,9 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
     const dmg = gateDps(s) * dt;
     g.chargeAcc = (g.chargeAcc ?? 0) + dmg;
     let flipped = false;
-    while (g.chargeAcc >= GATE_CHARGE_HP) {
-      g.chargeAcc -= GATE_CHARGE_HP;
+    const cost = g.chargeCost ?? GATE_CHARGE_HP;
+    while (g.chargeAcc >= cost) {
+      g.chargeAcc -= cost;
       if (g.kind === 'sub') {
         g.value -= 1;
         if (g.value <= 0) {
@@ -898,7 +959,7 @@ export function greedyLane(s: RunState, rowZ: number): number {
 function chargedGate(s: RunState, g: Gate): Gate {
   if (!g.chargeable || g.kind !== 'sub') return g;
   const speed = s.level.mode === 'hold' ? HOLD_SCROLL : RUN_SPEED;
-  const value = Math.min(g.maxValue ?? 99, -g.value + (gateDps(s) * squadRange(s.squad) * 0.6) / speed / GATE_CHARGE_HP);
+  const value = Math.min(g.maxValue ?? 99, -g.value + (gateDps(s) * squadRange(s.squad) * 0.6) / speed / (g.chargeCost ?? GATE_CHARGE_HP));
   return value > 0 ? { ...g, kind: 'add', value: Math.floor(value) } : { ...g, value: Math.ceil(-value) };
 }
 

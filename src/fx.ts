@@ -222,9 +222,11 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
   const lead = proj(W, H, run.x, 1.2);
   for (const p of run.popups) {
     const rank = p.kind === 'rank';
-    const size = u * (rank ? 0.05 : 0.04);
+    const wave = p.kind === 'wave';
+    const big = rank || wave;
+    const size = u * (big ? 0.05 : 0.04);
     const slot = Math.min(4, fx.floaters.filter((f) => f.stack && now - f.born < 1.1).length);
-    fx.floaters.push({ text: p.text, color: p.good ? '#2d6a3a' : '#b8322e', born: now, x: rank ? W / 2 : lead.sx, y: lead.sy - sh * (rank ? 3.6 : 2.45) - slot * size * 1.35, life: rank ? 2.6 : 1.8, size, stack: true });
+    fx.floaters.push({ text: p.text, color: p.good ? '#2d6a3a' : '#b8322e', born: now, x: big ? W / 2 : lead.sx, y: lead.sy - sh * (big ? 3.6 : 2.45) - slot * size * 1.35, life: rank ? 2.6 : 1.8, size, stack: true });
     if (p.kind === 'gate') {
       if (p.good) {
         sfx.gateGood();
@@ -248,6 +250,8 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
         fx.particles.push({ kind: 'ring', x: lead.sx, y: lead.sy - u * 0.05, vx: 0, vy: 0, g: 0, life, max: life, size: u * r, color });
       }
       burst(fx, lead.sx, lead.sy - sh, color, 40, 420);
+    } else if (wave) {
+      sfx.barrageWarn();
     } else if (p.kind === 'pickup') {
       sfx.pickup();
       burst(fx, lead.sx, lead.sy - sh, '#d99a1c', 22, 300);

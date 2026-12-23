@@ -17,10 +17,10 @@ No formation screen and no separate clash. Everything happens while you run.
 
 - **Steer** left/right (arrows, A/D or drag) through three lanes in a pseudo-3D view.
 - **Commanders & Perks** (`src/sim.ts`): pick a commander at run start (**Marcus** Phalanx Bulwark, **Lyra** Hawkeye Archer, **Darius** Chariot Outrider, or unlockable **Valeria** Siege Engineer), each with starting bonuses, a passive, and customized skills. Draft per-run perks after victories.
-- **Gates** are at most one guarded multiplier gate per battle (on row 3 or 4; `×2` in battle 1, `×1.5` after), `+N` gates, or red `-N` gates. Some gates are guarded by a foe group standing in front of them (`z - 11`). **Chargeable gates** (marked `▲ SHOOT` with an overall progress bar up to `MAX`) tick upward when shot and can flip from red to positive.
+- **Gates** are at most one guarded multiplier gate per battle (on row 3 or 4; `×2` in battle 1, `×1.5` after), `+N` gates, or red `-N` gates. Some gates are guarded by a foe group standing in front of them (`z - 11`). **Chargeable gates** (a board above the gate reads `▲ SHOOT → +N`, then `MAX`) tick upward when shot and can flip from red to positive. A full charge is always worth 1.5 times the best `+` gate in the row (`CHARGE_PRIZE`), and `chargeCost` grows with the battle so a typical legion needs a bit over half of the approach to fill one.
 - **Capacity (leadership):** the legion holds at most 120 soldiers in battle 1 (+100 each battle). Gates cannot grow it past that, so the army can't snowball to thousands.
 - **Auto-fire:** the squad shoots at the nearest foe, barrel, or chargeable gate ahead in (or near) your lane (`squadRange`: 22 to 32 by troop rank, drawn as a dotted line across the road) so shots never pass through a closer barrel and enemies close into range. Steering aims.
-- **Foes on the lane** include standard soldiers, fast **Raiders** (heavy crash), armoured **Shieldbearers** (high defense), and long-range **Skirmishers** (they outrange everything below Imperial Archers). Kill them before they reach you or they crash into your ranks.
+- **Foes on the lane** stand their ground until you are close (`FOE_WAKE`, `HOLD_WAKE`), so fights are spread over the whole road. They include standard soldiers, fast **Raiders** (heavy crash), armoured **Shieldbearers** (high defense), and long-range **Skirmishers** (they outrange everything below Imperial Archers). Kill them before they reach you or they crash into your ranks.
 - **Spoils:** beating a foe group before the finale sends 25% of its size over to your side as recruits (at least 2, never past capacity).
 - **Barrels** come in pairs in different lanes, each with an HP number and a plate saying what it gives: **Recruits** (+N soldiers), **Weapons & Troop Ranks** (Ancient Era: **Levy Slingers** Sling > **Militia Spearmen** Spears > **Legionaries** Pila > **Imperial Archers** Composite Bows > **Spartan Elite** Scorpion Bolts), **Armour** (less damage taken), **Capacity** (+cap), **Volley** (+fire rate, stacks past tier 4; a weapon barrel turns into +15% Volley once you carry the best weapon), or **Aegis** (temporary overshield hits).
 - **Troop ranks** each add a trait and keep the ones below: Spearmen **Brace** (half crash damage), Legionaries **Pierce** (50% damage to the next group in the lane), Imperial Archers **Arrow Rain** (25% to the nearest group in every other lane), Spartan Elite **Elite** (ignores armour, -20% damage taken). Weapon barrels only appear in odd battles, so a new rank is an event.
@@ -37,7 +37,7 @@ No formation screen and no separate clash. Everything happens while you run.
 
 ## Battle modes
 - **March** (odd battles): the squad advances through a static world, forest on both sides.
-- **Hold the line** (even battles): the squad stands still on a stone bridge while gates, barrels and the finale army slide in down the lanes and foe groups charge faster than the scroll (`HOLD_SCROLL`, `HOLD_CHARGE` in `run.ts`). The ground is static, so you read the incoming wave and choose which lane to stand in. Inspired by Total Battle's ads. `generateLevel(battle, seed, mode)`; `?battle=N` in the URL jumps to a battle for testing and never touches the save or unlocks. `?seed=N` starts that seed, or resumes it if it is the saved run.
+- **Hold the line** (even battles): the squad stands still on a stone bridge while gates, barrels and the finale army slide in down the lanes and foe groups charge faster than the scroll (`HOLD_SCROLL`, `HOLD_CHARGE` in `run.ts`). Four announced **waves** of two groups each leave one lane open; the last one fills the wait before the finale army. The ground is static, so you read the incoming wave and choose which lane to stand in. Inspired by Total Battle's ads. `generateLevel(battle, seed, mode)`; `?battle=N` in the URL jumps to a battle for testing and never touches the save or unlocks. `?seed=N` starts that seed, or resumes it if it is the saved run.
 
 ## After a win
 Survivors carry over. Pick 1 of 3 rewards (capacity, soldiers, armour or the next weapon). The next battle has a bigger finale army.
@@ -45,16 +45,16 @@ Survivors carry over. Pick 1 of 3 rewards (capacity, soldiers, armour or the nex
 ## Tuning (see `scripts/balance.ts`)
 Targets: foes should live long enough to shoot back, the legion should fill up late in a battle, and every upgrade should be felt.
 
-A fresh squad wins battle 1 (greedy 100% / 99% march / hold, barrel-aware 95% / 90%, straight down the middle 21% / 15%) and almost never a later one: the army carries over. `scripts/balance.ts campaign` and `hard` walk the real map with random routes, camps, events and rewards. Clear rates (Marcus / Lyra / Darius / Valeria):
+A fresh squad wins battle 1 (greedy 100% / 95% march / hold, barrel-aware 96% / 94%, straight down the middle 25% / 16%) and almost never a later one: the army carries over. `scripts/balance.ts campaign` and `hard` walk the real map with random routes, camps, events and rewards. Clear rates (Marcus / Lyra / Darius / Valeria):
 
 | Bot | Normal | Hard |
 | --- | --- | --- |
-| Barrel-aware | 75 / 75 / 81 / 84% | 50 / 57 / 48 / 53% |
-| Greedy | 46 / 45 / 45 / 53% | 28 / 28 / 23 / 28% |
+| Barrel-aware | 71 / 75 / 78 / 71% | 48 / 54 / 45 / 51% |
+| Greedy | 46 / 44 / 44 / 49% | 26 / 28 / 21 / 26% |
 
-The harness also sends the same army against every Warlord. Barrel-aware bots beat them within 6 points of each other; Brannok is the easiest and Orsa usually the hardest.
+The harness also sends the same army against every Warlord. Barrel-aware bots beat them within about 10 points of each other; Brannok is the easiest and Orsa usually the hardest.
 
-Battle 3 is the first real test (`BATTLE_3_EXTRA`): barrel-aware bots win it 84-97% on Normal and 53-74% on Hard, where it is deliberately tougher than battle 4. Finales last about 8-20 seconds. In Endless the finale army also multiplies by `ENDLESS_GROWTH` each battle.
+Battle 3 is the first real test (`BATTLE_3_EXTRA`): barrel-aware bots win it 87-89% on Normal and 53-66% on Hard. Finales last about 6-21 seconds. In Endless the finale army also multiplies by `ENDLESS_GROWTH` each battle.
 
 ## Feedback and polish
 Projectiles follow the current weapon (javelins, arcing arrows, bolts, rifle tracers), hit sparks and flashes, foe groups thinning as they take damage, KO bursts, units tumbling away when you lose them, screen shake and a red vignette on damage, confetti on gates, a crowd pop on growth, commander banners, scenery and bridge parapets, and synthesized WebAudio sound effects with weapon-specific shots and filtered noise (M mutes).
