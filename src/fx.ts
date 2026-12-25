@@ -16,6 +16,7 @@ import {
   rand,
   soldierH,
   text,
+  textWidth,
   unit,
 } from './render';
 
@@ -552,7 +553,9 @@ export function drawDecalsAndCorpses(vp: Viewport, run: RunState, fx: FxState) {
     const fade = Math.min(1, p.life / 1.2);
     const toss = Math.max(0, p.vy * age + 0.5 * p.g * age * age) * pr.s;
     const lieAmt = Math.min(1, age / 0.45);
-    drawSoldier(ctx, p.type ?? 'phalanx', !!p.enemy, p.tier ?? 0, 0, pr.sx + p.vx * age * pr.s, pr.sy - toss, sh * pr.s, fade * 0.95, (p.dir ?? 1) * lieAmt * (Math.PI / 2) * 0.95);
+    // Bodies drift only while in the air, not after they land.
+    const drift = p.vx * Math.min(age, (-2 * p.vy) / p.g);
+    drawSoldier(ctx, p.type ?? 'phalanx', !!p.enemy, p.tier ?? 0, 0, pr.sx + drift * pr.s, pr.sy - toss, sh * pr.s, fade * 0.95, (p.dir ?? 1) * lieAmt * (Math.PI / 2) * 0.95);
   }
 }
 
@@ -626,7 +629,10 @@ export function drawFloaters(vp: Viewport, fx: FxState, now: number) {
   for (const f of fx.floaters) {
     const age = now - f.born;
     ctx.globalAlpha = Math.max(0, 1 - (age / f.life) ** 2);
-    text(ctx, f.text, f.x, f.y - age * u * 0.08, f.size, f.color);
+    // Long messages stay on screen when the squad hugs a wall.
+    const half = textWidth(ctx, f.text, f.size) / 2 + 6;
+    const x = half * 2 > W ? W / 2 : Math.max(half, Math.min(W - half, f.x));
+    text(ctx, f.text, x, f.y - age * u * 0.08, f.size, f.color);
     ctx.globalAlpha = 1;
   }
 }

@@ -696,7 +696,8 @@ function collectReward(s: RunState, barrel: Foe): void {
     const a = applyGate(s.squad.count, { z: 0, lane: 0, kind: 'add', value: r.amount, done: true }, s.squad.cap);
     s.squad.count = a.count;
     if (a.delta > 0) s.popups.push({ text: `+${a.delta} soldiers`, good: true, kind: 'pickup' });
-    if (a.capped) s.popups.push({ text: 'Legion full', good: false, kind: 'full' });
+    if (a.capped && !hasPerk(s.squad, 'spoils_master')) s.popups.push({ text: 'Legion full', good: false, kind: 'full' });
+    spillToAegis(s, r.amount - a.delta);
   }
   const bonusAegis = (s.squad.heroId === 'engineer' ? 3 : 0) + (hasPerk(s.squad, 'war_chest') ? 6 : 0);
   if (bonusAegis > 0) s.shield += bonusAegis * SOLDIER_STATS.hp;
@@ -789,6 +790,7 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
       s.stats.gatesHit += 1;
       const a = applyGate(s.squad.count, effectiveGate(g, s.squad), s.squad.cap);
       s.squad.count = a.count;
+      if (a.delta < 0) s.lost -= a.delta;
       if (a.delta !== 0 || !a.capped) {
         const sign = a.delta >= 0 ? '+' : '';
         s.popups.push({ text: `${sign}${a.delta} soldiers`, good: a.delta >= 0, kind: 'gate' });
@@ -812,10 +814,12 @@ export function advanceRun(s: RunState, dt: number, targetX: number, steerScale 
     f.alive = false;
     if (Math.abs(LANES[f.lane] - s.x) <= LANE_HALF) {
       const before = s.squad.count;
+      const shielded = s.shield > 0;
       const crashMul = (s.squad.heroId === 'vanguard' ? 0.8 : 1) * archetypeMods(f.archetype).crashMul * (s.squad.atkTier >= BRACE_TIER ? 0.5 : 1) * incomingMitigation(s);
       damageSquad(s, f.hp * 0.6 * DEF_FACTOR(s.squad.defTier) * crashMul);
       const lost = before - s.squad.count;
       if (lost > 0) s.popups.push({ text: `-${lost} crashed`, good: false, kind: 'crash' });
+      else if (shielded) s.popups.push({ text: 'Crash blocked', good: true, kind: 'pickup' });
     }
   }
 

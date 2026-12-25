@@ -81,7 +81,7 @@ export interface UIActions {
 }
 
 const armyLine = (n: number, cap: number, atk: number, def: number, fireRate = 1) =>
-  `<b>${n}</b>/${cap} soldiers · ${weaponAt(atk).unitName}${fireRate > 1.01 ? ` ×${fireRate.toFixed(2).replace(/\.?0+$/, '')}` : ''} · Armour ${def}`;
+  `<b>${n}</b>/${cap} soldiers&nbsp;· ${weaponAt(atk).unitName}${fireRate > 1.01 ? ` ×${fireRate.toFixed(2).replace(/\.?0+$/, '')}` : ''}&nbsp;· Armour&nbsp;${def}`;
 
 const armyChips = (n: number, atk: number, def: number, fireRate = 1) =>
   `<span class="chip"><span class="dot" style="background:${PLAYER}"></span>${n} soldiers</span> <span class="chip">${weaponAt(atk).name}${fireRate > 1.01 ? ` ×${fireRate.toFixed(2).replace(/\.?0+$/, '')}` : ''}</span> <span class="chip">Armour ${def}</span>`;
@@ -132,10 +132,13 @@ function wireCopySeed(btnId: string, runSeed: number) {
   btn.onclick = () => {
     const url = `${location.origin}${location.pathname}?seed=${runSeed}`;
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(url).then(() => {
-        btn.textContent = 'Copied!';
-        setTimeout(() => (btn.textContent = `Copy seed #${runSeed}`), 1500);
-      });
+      navigator.clipboard.writeText(url).then(
+        () => {
+          btn.textContent = 'Copied!';
+          setTimeout(() => (btn.textContent = `Copy seed #${runSeed}`), 1500);
+        },
+        () => (btn.textContent = `?seed=${runSeed}`),
+      );
     } else {
       btn.textContent = `?seed=${runSeed}`;
     }
@@ -146,6 +149,10 @@ export function muteIcon() {
   return sfx.isMuted() ? '🔇' : '🔊';
 }
 
+/** A keyboard hint, hidden on touch screens. */
+const kb = (hint: string) => `<span class="kb">${hint}</span>`;
+const soundLabel = () => `Sound: ${sfx.isMuted() ? 'Off' : 'On'}${kb(' (M)')}`;
+
 export function syncMuteButtons() {
   const btn = document.getElementById('mute') as HTMLButtonElement | null;
   if (btn) {
@@ -154,7 +161,7 @@ export function syncMuteButtons() {
     btn.setAttribute('aria-label', btn.title);
   }
   const pBtn = document.getElementById('pause-mute') as HTMLButtonElement | null;
-  if (pBtn) pBtn.textContent = sfx.isMuted() ? 'Sound: Off (M)' : 'Sound: On (M)';
+  if (pBtn) pBtn.innerHTML = soundLabel();
 }
 
 export function toggleMute(st: UIStateView, fx: FxState, showToast = true) {
@@ -209,7 +216,7 @@ export function showIntro(st: UIStateView, act: UIActions) {
         <div class="matchup-enemy">${st.level.enemy.count} foes</div>
       </div>
       ${lord ? `<p><b>${lord.name}:</b> ${lord.desc}.</p>` : ''}
-      <div class="meta-foot">Steer: ← → / A D or drag · Skills: 1 &amp; 2 · P pause · M mute · Seed #${st.runSeed}${st.meta.bestBattle > 1 ? ` · Best: Battle ${st.meta.bestBattle}` : ''}${st.meta.runsWon > 0 ? ` · Wins: ${st.meta.runsWon}` : ''}</div>
+      <div class="meta-foot">${kb('Steer: ← → / A D or drag · Skills: 1 &amp; 2 · P pause · M mute')}<span class="touch">Drag to steer · Tap the skills at the bottom</span> · Seed #${st.runSeed}${st.meta.bestBattle > 1 ? ` · Best: Battle ${st.meta.bestBattle}` : ''}${st.meta.runsWon > 0 ? ` · Wins: ${st.meta.runsWon}` : ''}</div>
       <div class="row" style="margin-top:10px">
         <button class="primary" id="go">${st.hasSavedRun ? 'Resume campaign' : 'Start run'}</button>
         ${st.hasSavedRun ? '<button id="reset-run">New run</button>' : ''}
@@ -415,7 +422,7 @@ export function showCampaignVictory(st: UIStateView, act: UIActions, newlyUnlock
   act.setUI(`
     <div class="card" role="dialog" aria-label="Campaign Victory">
       <h1>Campaign Victory!</h1>
-      <p>You defeated ${levelWarlord(st.level)?.name ?? 'the Warlord'} and conquered the 5-stage campaign. In Endless, a different Warlord waits every 5th battle.</p>
+      <p>You defeated ${WARLORDS[st.level.warlord ?? warlordFor(5, st.runSeed)].name} and conquered the 5-stage campaign. In Endless, a different Warlord waits every 5th battle.</p>
       ${unlockHtml}
       <div class="row">${armyChips(st.squad.count, st.squad.atkTier, st.squad.defTier, st.squad.fireRate)}</div>
       ${perkChips(st.squad.perks)}
@@ -495,10 +502,10 @@ export function renderBottomBar(st: UIStateView, act: UIActions) {
   const html = (['cry', 'wall'] as SkillId[])
     .map((id, i) => {
       const sp = skillSpec(st.run.squad.heroId, id);
-      return `<button class="skill" data-skill="${id}"><div class="cd"></div><span>${i + 1}. ${sp.name}</span><small>${sp.desc}</small></button>`;
+      return `<button class="skill" data-skill="${id}"><div class="cd"></div><span><span class="kb">${i + 1}. </span>${sp.name}</span><small>${sp.desc}</small></button>`;
     })
     .join('');
-  act.setBottom(html + `<button id="pause" aria-label="Pause" title="Pause (P)">❚❚</button><button id="guide-hud" aria-label="Guide" title="Field Guide (H)">?</button><button id="mute" aria-label="Mute" title="Mute (M)">${muteIcon()}</button>`);
+  act.setBottom(html + `<button class="tool" id="pause" aria-label="Pause" title="Pause (P)">❚❚</button><button class="tool" id="guide-hud" aria-label="Guide" title="Field Guide (H)">?</button><button class="tool" id="mute" aria-label="Mute" title="Mute (M)">${muteIcon()}</button>`);
   const bottom = act.getBottom();
   bottom.querySelectorAll<HTMLButtonElement>('.skill').forEach((b) => {
     b.onclick = () => act.useSkill(b.dataset.skill as SkillId);
@@ -536,9 +543,9 @@ export function renderPauseOverlay(st: UIStateView, act: UIActions) {
       <p class="muted">Game speed (it changes how fast everything moves, not the difficulty):</p>
       <div class="row">${SPEEDS.map((s) => `<button data-speed="${s.value}" class="${s.value === st.speed ? 'primary' : ''}">${s.label}</button>`).join('')}</div>
       <div class="row" style="margin-top:12px">
-        <button class="primary" id="resume">Resume (P)</button>
+        <button class="primary" id="resume">Resume${kb(' (P)')}</button>
         <button id="guide-pause">? Field Guide</button>
-        <button id="pause-mute">${sfx.isMuted() ? 'Sound: Off (M)' : 'Sound: On (M)'}</button>
+        <button id="pause-mute">${soundLabel()}</button>
         <button id="pause-abandon">Abandon run</button>
       </div>
     </div>`);
@@ -586,7 +593,7 @@ export function showHelp(root: HTMLElement, onClose: () => void) {
         </ul>
       </div>
       <div class="row" style="margin-top:10px">
-        <button class="primary" id="close-guide">Close (H / Esc)</button>
+        <button class="primary" id="close-guide">Close${kb(' (H / Esc)')}</button>
       </div>
     </div>`;
   const close = document.getElementById('close-guide') as HTMLButtonElement;

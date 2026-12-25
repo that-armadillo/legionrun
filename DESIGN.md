@@ -49,12 +49,12 @@ A fresh squad wins battle 1 (greedy 100% / 95% march / hold, barrel-aware 96% / 
 
 | Bot | Normal | Hard |
 | --- | --- | --- |
-| Barrel-aware | 71 / 75 / 78 / 71% | 48 / 54 / 45 / 51% |
+| Barrel-aware | 73 / 75 / 79 / 74% | 48 / 54 / 45 / 51% |
 | Greedy | 46 / 44 / 44 / 49% | 26 / 28 / 21 / 26% |
 
 The harness also sends the same army against every Warlord. Barrel-aware bots beat them within about 10 points of each other; Brannok is the easiest and Orsa usually the hardest.
 
-Battle 3 is the first real test (`BATTLE_3_EXTRA`): barrel-aware bots win it 87-89% on Normal and 53-66% on Hard. Finales last about 6-21 seconds. In Endless the finale army also multiplies by `ENDLESS_GROWTH` each battle.
+Battle 3 is the first real test (`BATTLE_3_EXTRA`): barrel-aware bots win it 87-92% on Normal and 53-66% on Hard. Finales last about 6-21 seconds. In Endless the finale army also multiplies by `ENDLESS_GROWTH` each battle.
 
 ## Feedback and polish
 Projectiles follow the current weapon (javelins, arcing arrows, bolts, rifle tracers), hit sparks and flashes, foe groups thinning as they take damage, KO bursts, units tumbling away when you lose them, screen shake and a red vignette on damage, confetti on gates, a crowd pop on growth, commander banners, scenery and bridge parapets, and synthesized WebAudio sound effects with weapon-specific shots and filtered noise (M mutes).

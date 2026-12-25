@@ -3,7 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="theme-color" content="#f3ead3" />
     <title>Legionrun</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M9 3v27' stroke='%232a2622' stroke-width='3' stroke-linecap='round'/%3E%3Cpath d='M10 5h18l-5 6 5 6H10z' fill='%23c8402a' stroke='%232a2622' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E" />
     <style>
       :root {
         --ink: #2a2622;
@@ -36,7 +38,7 @@
       .matchup-vs { font-size: 11px; font-weight: 800; color: #6b6458; text-transform: uppercase; letter-spacing: 0.6px; }
       .matchup-enemy { font-weight: 800; color: var(--enemy); white-space: nowrap; }
       .meta-foot { font-size: 12px; color: #6b6458; margin: 6px 0 2px; line-height: 1.4; }
-      button { font: inherit; font-weight: 800; cursor: pointer; border: 2.5px solid var(--ink); border-radius: 4px; background: var(--paper2); color: var(--ink); padding: 10px 16px; box-shadow: 3px 3px 0 var(--ink); touch-action: manipulation; }
+      button { font: inherit; font-weight: 800; cursor: pointer; border: 2.5px solid var(--ink); border-radius: 4px; background: var(--paper2); color: var(--ink); padding: 10px 16px; box-shadow: 3px 3px 0 var(--ink); touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
       button:hover:not(:disabled) { background: #fff8e4; }
       button:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
       button:disabled { background: #ddd5bf; color: #8d8672; cursor: not-allowed; box-shadow: 3px 3px 0 #8d8672; border-color: #8d8672; }
@@ -45,6 +47,8 @@
       button.primary { background: var(--player); color: var(--paper2); }
       button.primary:hover:not(:disabled) { background: #3b4f93; }
       .skill { min-width: 130px; position: relative; overflow: hidden; }
+      .skill span { display: block; text-wrap: balance; }
+      .skill .kb { display: inline; }
       .skill small { display: block; font-weight: 600; font-size: 11px; color: #6b6458; }
       .skill .cd { position: absolute; left: 0; bottom: 0; height: 100%; width: 0%; background: rgba(42, 38, 34, 0.22); pointer-events: none; }
       .loot { display: grid; gap: 8px; margin: 10px 0; }
@@ -84,11 +88,32 @@
       .unlock-banner { background: #fff4d6; border: 2px solid #b57b14; border-radius: 4px; padding: 8px 10px; margin: 8px 0; font-size: 13px; font-weight: 700; }
       .recap-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px 12px; font-size: 13px; margin: 8px 0; background: var(--paper); padding: 8px 10px; border: 1.5px solid var(--ink); border-radius: 4px; }
       .toggle-row { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; cursor: pointer; }
+      .touch { display: none; }
+      /* Key hints mean nothing on a phone, and they push the skill names off centre. */
+      @media (hover: none) and (pointer: coarse) {
+        .kb, .skill .kb { display: none; }
+        .touch { display: inline; }
+      }
       @media (max-width: 520px) {
         .heroes, .heroes-4 { grid-template-columns: 1fr; }
         .node-btn { padding: 6px 4px; font-size: 11px; }
+        .card { padding: 14px 16px; }
+        .card .row button:not(.btn-ghost) { padding: 10px 12px; }
+        .map-wrap { gap: 14px; }
         #bottom { padding: 6px 24px 26px; gap: 8px; }
-        .skill { min-width: 0; flex: 1; max-width: 170px; padding: 6px 8px; font-size: 13px; }
+        #bottom button { min-height: 48px; }
+        #bottom .tool { flex: 0 0 44px; padding: 6px 0; }
+        .skill { min-width: 0; flex: 1; max-width: 170px; padding: 6px; font-size: 13px; line-height: 1.2; }
+        .skill small { display: none; }
+      }
+      @media (max-width: 370px) {
+        #bottom { padding-left: 10px; padding-right: 10px; gap: 6px; }
+        .skill { padding: 6px 3px; font-size: 12px; }
+      }
+      /* Phones on their side: keep the bar below the legion. */
+      @media (max-height: 480px) {
+        #bottom { padding-top: 6px; padding-bottom: 10px; }
+        #bottom button { min-height: 40px; padding-top: 6px; padding-bottom: 6px; }
         .skill small { display: none; }
       }
     </style>

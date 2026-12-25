@@ -587,6 +587,29 @@ describe('troop ranks', () => {
   });
 });
 
+describe('losses', () => {
+  it('soldiers lost to a red gate count as lost', () => {
+    const lvl = arena([]);
+    lvl.gates = [{ z: 1, lane: 1, kind: 'sub', value: 9, done: false }];
+    const s = startRun(lvl, squad(50));
+    runFor(s, 0.5, 0);
+    expect(s.squad.count).toBe(41);
+    expect(s.lost).toBe(9);
+  });
+
+  it('a crash that Aegis soaks up says so', () => {
+    const crash = (shield: number) => {
+      const s = startRun(arena([]), squad(50));
+      s.shield = shield;
+      s.level.foes.push(makeFoe(s.z + 0.05, 1, 20));
+      advanceRun(s, 0.05, 0);
+      return s.popups.map((p) => p.text);
+    };
+    expect(crash(1e6)).toEqual(['Crash blocked']);
+    expect(crash(0)[0]).toMatch(/crashed$/);
+  });
+});
+
 describe('reworked perks', () => {
   it('Siege Bolts: a broken barrel hurts foes near it, not far ones', () => {
     const near = makeFoe(24, 0, 50);
@@ -603,6 +626,17 @@ describe('reworked perks', () => {
     runFor(s, 0.8, 0);
     expect(s.squad.count).toBe(100);
     expect(s.shield).toBeGreaterThan(0);
+  });
+
+  it('Press Gang also covers recruit barrels on a full legion', () => {
+    const run = (perks: Squad['perks']) => {
+      const s = startRun(arena([makeBarrel(15, 1, 5, 'recruit', 8)]), { ...squad(100), cap: 103, perks });
+      runFor(s, 0.5, 0);
+      expect(s.squad.count).toBe(103);
+      return s.shield;
+    };
+    expect(run([])).toBe(0);
+    expect(run(['spoils_master'])).toBe(5 * 30);
   });
 
   it('Gate Breaker makes every red gate chargeable', () => {

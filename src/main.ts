@@ -35,6 +35,7 @@ import {
 import { sfx } from './audio';
 import {
   type Viewport,
+  crowdBounds,
   drawCrowd,
   drawFogAndGrade,
   drawGround,
@@ -42,7 +43,6 @@ import {
   drawVignette,
   drawWorld,
   halfW,
-  proj,
   rand,
   unit,
 } from './render';
@@ -132,7 +132,8 @@ let run: RunState = startRun(level, cloneSquad(squad));
 const fx = createFxState();
 
 let targetX = 0;
-let dragging = false;
+/** The finger or mouse that steers; other touches are ignored until it lifts. */
+let dragId: number | null = null;
 let resultAt = 0;
 let screenSince = 0;
 const keys = new Set<string>();
@@ -221,17 +222,17 @@ function useSkill(id: SkillId) {
   if (screen !== 'run' || paused) return;
   if (activateSkill(run, id)) {
     sfx.skill();
-    const lead = proj(W, H, run.x, 0);
+    const c = crowdBounds(vp(), run, fx.crowdPts);
     fx.particles.push({
       kind: 'ring',
-      x: lead.sx,
-      y: lead.sy - unit(W, H) * 0.06,
+      x: c.x,
+      y: c.y,
       vx: 0,
       vy: 0,
       g: 0,
       life: 0.6,
       max: 0.6,
-      size: unit(W, H) * 0.35,
+      size: Math.max(unit(W, H) * 0.35, c.rx * 1.3),
       color: id === 'cry' ? '#e8a04a' : '#7fa6d8',
     });
   }
@@ -370,7 +371,7 @@ const actions: UIActions = {
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) return;
   keys.clear();
-  dragging = false;
+  dragId = null;
   pausedByGuide = false;
   setPaused(true);
 });
@@ -382,7 +383,8 @@ window.addEventListener('keydown', (e) => {
   // Browser shortcuts are not game keys (macOS never sends the keyup of a Cmd combination).
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   keys.add(k);
-  if (screen === 'run' && ['arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
+  // Paused, these keys belong to the menu: Space presses its buttons, arrows scroll.
+  if (screen === 'run' && !paused && ['arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
   if (e.repeat) return;
   if (k === 'm') toggleMute(uiState(), fx);
   if (k === 'h') {
@@ -445,16 +447,20 @@ function pointerToX(clientX: number) {
 }
 canvas.addEventListener('pointerdown', (e) => {
   sfx.unlock();
-  if (screen !== 'run' || paused) return;
-  dragging = true;
+  if (screen !== 'run' || paused || dragId !== null || e.button !== 0) return;
+  dragId = e.pointerId;
   canvas.setPointerCapture(e.pointerId);
   targetX = pointerToX(e.clientX);
 });
 canvas.addEventListener('pointermove', (e) => {
-  if (screen === 'run' && dragging && !paused) targetX = pointerToX(e.clientX);
+  if (screen === 'run' && e.pointerId === dragId && !paused) targetX = pointerToX(e.clientX);
 });
-canvas.addEventListener('pointerup', () => (dragging = false));
-canvas.addEventListener('pointercancel', () => (dragging = false));
+const endDrag = (e: PointerEvent) => {
+  if (e.pointerId === dragId) dragId = null;
+};
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+canvas.addEventListener('lostpointercapture', endDrag);
 
 // ---------- main loop ----------
 let last = performance.now();

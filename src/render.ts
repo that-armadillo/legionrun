@@ -1,5 +1,5 @@
 // Canvas pseudo-3D rendering: ground, scenery, gates, foes, barrels, crowd, barrages, and HUD.
-import { type UnitType, SOLDIER, SOLDIER_STATS, heroById, skillSpec, weaponAt } from './sim';
+import { type UnitType, SOLDIER, SOLDIER_STATS, hasPerk, heroById, skillSpec, weaponAt } from './sim';
 import {
   type Foe,
   type FoeArchetype,
@@ -98,6 +98,15 @@ const isLight = (c: string) => {
   return 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255) > 150;
 };
 
+const fontOf = (size: number) => `800 ${size}px 'Trebuchet MS', system-ui, sans-serif`;
+
+/** How wide `text` draws this string. */
+export function textWidth(ctx: CanvasRenderingContext2D, s: string, size: number): number {
+  ctx.font = fontOf(Math.max(8, size));
+  return ctx.measureText(s).width;
+}
+
+/** `maxW` shrinks the text to fit that width. */
 export function text(
   ctx: CanvasRenderingContext2D,
   s: string,
@@ -106,8 +115,10 @@ export function text(
   size: number,
   color = INK,
   align: CanvasTextAlign = 'center',
+  maxW = Infinity,
 ) {
-  ctx.font = `800 ${Math.max(8, size)}px 'Trebuchet MS', system-ui, sans-serif`;
+  const full = textWidth(ctx, s, size);
+  if (full > maxW) ctx.font = fontOf((Math.max(8, size) * maxW) / full);
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
   ctx.lineWidth = Math.max(2, size * 0.2);
@@ -704,6 +715,24 @@ function plateAlpha({ W, H }: Viewport, run: RunState, x: number, y: number): nu
   return alpha;
 }
 
+/** The ellipse around the drawn legion. Near a wall the ranks bunch up, so its centre is not always the squad's x. */
+export function crowdBounds({ W, H }: Viewport, run: RunState, pts: CrowdPoint[]): { x: number; y: number; rx: number; ry: number } {
+  const u = unit(W, H);
+  const sh = soldierH(W, H);
+  const front = proj(W, H, run.x, 1.4);
+  let x0 = front.sx;
+  let x1 = front.sx;
+  let bottom = front.sy;
+  for (const q of pts) {
+    const p = proj(W, H, q.x, q.d);
+    x0 = Math.min(x0, p.sx);
+    x1 = Math.max(x1, p.sx);
+    bottom = Math.max(bottom, p.sy);
+  }
+  const top = front.sy - sh;
+  return { x: (x0 + x1) / 2, y: (top + bottom) / 2, rx: Math.max(u * 0.12, (x1 - x0) / 2 + u * 0.06), ry: Math.max(u * 0.08, (bottom - top) / 2 + u * 0.03) };
+}
+
 export function drawCrowd(vp: Viewport, run: RunState, fx: RenderFxView, now: number) {
   const { ctx, W, H } = vp;
   const u = unit(W, H);
@@ -768,13 +797,14 @@ export function drawCrowd(vp: Viewport, run: RunState, fx: RenderFxView, now: nu
     text(ctx, String(shieldHits), sx + shBadge * 0.8 + (sw - shBadge * 0.8) * 0.45, top, u * 0.026, '#2a6f8a');
   }
   ctx.restore();
+  const around = crowdBounds(vp, run, fx.crowdPts);
   if (run.skills.cry.active > 0) {
     ctx.save();
     ctx.strokeStyle = `rgba(232,160,74,${0.55 + 0.3 * Math.sin(now * 14)})`;
     ctx.lineWidth = 2.5;
     ctx.setLineDash([8, 6]);
     ctx.beginPath();
-    ctx.ellipse(lead.sx, lead.sy - u * 0.02, u * 0.2, u * 0.11, 0, 0, Math.PI * 2);
+    ctx.ellipse(around.x, around.y, around.rx, around.ry, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -784,7 +814,7 @@ export function drawCrowd(vp: Viewport, run: RunState, fx: RenderFxView, now: nu
     ctx.lineWidth = 2.5;
     ctx.setLineDash([10, 6]);
     ctx.beginPath();
-    ctx.ellipse(lead.sx, lead.sy - u * 0.03, u * 0.22, u * 0.12, 0, 0, Math.PI * 2);
+    ctx.ellipse(around.x, around.y, around.rx + u * 0.02, around.ry + u * 0.015, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -935,7 +965,7 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
   const rate = run.squad.fireRate ?? 1;
   const rateTxt = rate > 1.01 ? ` ×${rate.toFixed(2).replace(/\.?0+$/, '')}` : '';
   drawHudIcon(ctx, 'weapon', px + 14, py + rowH * 1.35, iconSz);
-  text(ctx, `${weaponAt(run.squad.atkTier).name}${rateTxt}`, px + 26, py + rowH * 1.35, subFs, '#8a5a10', 'left');
+  text(ctx, `${weaponAt(run.squad.atkTier).name}${rateTxt}`, px + 26, py + rowH * 1.35, subFs, '#8a5a10', 'left', panelW - 32);
   drawHudIcon(ctx, 'armour', px + 14, py + rowH * 2.0, iconSz);
   text(ctx, `Armour ${run.squad.defTier}`, px + 26, py + rowH * 2.0, subFs, PLAYER, 'left');
   if (hasShield) {
@@ -944,6 +974,7 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
   }
 
   // Active skill buff pills below the squad panel so buffs are never mysterious.
+  const pillH = Math.max(18, rowH * 0.72);
   let buffY = py + rowH * (hasShield ? 3.1 : 2.5) + 8;
   for (const [id, bg, fg] of [
     ['cry', '#f7e5b7', '#8a5a10'],
@@ -952,27 +983,25 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
     const active = run.skills[id].active;
     if (active > 0) {
       const sp = skillSpec(run.squad.heroId, id);
-      const pillH = Math.max(18, rowH * 0.72);
       roundRect(ctx, px, buffY, panelW, pillH, 4);
       ctx.fillStyle = bg;
       ctx.fill();
       ctx.strokeStyle = INK;
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      text(ctx, `${sp.name.toUpperCase()} ${active.toFixed(1)}s`, px + panelW / 2, buffY + pillH / 2, Math.max(10, subFs * 0.85), fg);
+      text(ctx, `${sp.name.toUpperCase()} ${active.toFixed(1)}s`, px + panelW / 2, buffY + pillH / 2, Math.max(10, subFs * 0.85), fg, 'center', panelW - 10);
       buffY += pillH + 5;
     }
   }
 
   if (run.fury > 0) {
-    const pillH = Math.max(18, rowH * 0.72);
     roundRect(ctx, px, buffY, panelW, pillH, 4);
     ctx.fillStyle = '#d2e7d6';
     ctx.fill();
     ctx.strokeStyle = INK;
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    text(ctx, `DODGE BONUS ${run.fury.toFixed(1)}s`, px + panelW / 2, buffY + pillH / 2, Math.max(10, subFs * 0.85), '#255a34');
+    text(ctx, `DODGE BONUS ${run.fury.toFixed(1)}s`, px + panelW / 2, buffY + pillH / 2, Math.max(10, subFs * 0.85), '#255a34', 'center', panelW - 10);
   }
 
   const lord = levelWarlord(run.level);
@@ -986,15 +1015,20 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
 
   if (run.phase === 'finale') {
     const threats = run.level.finale.filter((f) => f.alive && Math.abs(LANES[f.lane] - run.x) <= FOE_WIDTH).length;
+    const bw2 = Math.min(W * 0.72, u * 0.7);
+    // On narrow screens the banner and hint would cover the squad panel and its buffs, so they go below.
+    // Room for every buff is kept free, so the text does not jump when one starts or ends.
+    const buffs = hasPerk(run.squad, 'fleet_foot') ? 3 : 2;
+    const clear = W / 2 - bw2 / 2 < px + panelW ? py + rowH * 3.1 + 8 + buffs * (pillH + 5) + 4 : 0;
     const bannerA = fx.finaleBannerUntil > now ? Math.min(1, (fx.finaleBannerUntil - now) * 1.4) : 0;
     if (bannerA > 0) {
       ctx.save();
       ctx.globalAlpha = bannerA;
-      const bw2 = Math.min(W * 0.72, u * 0.7);
       const bh2 = Math.min(54, u * 0.09);
-      panel(ctx, W / 2 - bw2 / 2, H * 0.14 - bh2 / 2, bw2, bh2);
+      const by = Math.max(H * 0.14, clear + bh2 / 2);
+      panel(ctx, W / 2 - bw2 / 2, by - bh2 / 2, bw2, bh2);
       const title = lord ? lord.name.toUpperCase() : `FINAL CLASH · BATTLE ${run.level.battle}`;
-      text(ctx, title, W / 2, H * 0.14, Math.min(u * 0.04, 24), ENEMY);
+      text(ctx, title, W / 2, by, Math.min(u * 0.04, 24), ENEMY, 'center', bw2 - 20);
       ctx.restore();
     } else if (!run.finished) {
       const hint = run.barrage
@@ -1004,7 +1038,8 @@ export function drawRunHud(vp: Viewport, run: RunState, fx: RenderFxView, now: n
           : lord && (!lord.ward || run.level.finale.some((f) => isWarded(run, f)))
             ? lord.hint
             : 'FINALE: clear the remaining flanks';
-      text(ctx, hint, W / 2, H * 0.21, Math.min(u * 0.032, narrow ? 14 : 21), run.barrage || threats > 1 ? ENEMY : '#8a5a10');
+      const hintFs = Math.min(u * 0.032, narrow ? 14 : 21);
+      text(ctx, hint, W / 2, Math.max(H * 0.21, clear + hintFs * 0.7), hintFs, run.barrage || threats > 1 ? ENEMY : '#8a5a10', 'center', W - 20);
     }
   }
 }

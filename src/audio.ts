@@ -20,7 +20,8 @@ function ctx(): AudioContext | null {
       return null;
     }
   }
-  if (ac.state === 'suspended') void ac.resume();
+  // iOS also reports 'interrupted' after a call or a locked screen, and stays silent until resumed.
+  if (ac.state !== 'running') ac.resume().catch(() => {});
   return ac;
 }
 
