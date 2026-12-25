@@ -1,6 +1,6 @@
 // Visual effects driven by simulation state: projectiles, particles, corpses, decals, and floating text.
 import { type ProjStyle, type UnitType, SOLDIER, weaponAt } from './sim';
-import { type Foe, type Gate, type RewardKind, type RunState, FOE_RANGE, FOE_WIDTH, LANES, archetypeMods } from './run';
+import { type Foe, type Gate, type RewardKind, type RunState, FOE_RANGE, FOE_WIDTH, LANES, archetypeMods, foeCount } from './run';
 import { drawRewardIcon, drawSoldier } from './art';
 import { sfx } from './audio';
 import {
@@ -16,6 +16,7 @@ import {
   rand,
   soldierH,
   text,
+  textWidth,
   unit,
 } from './render';
 
@@ -67,7 +68,8 @@ export interface FxState extends RenderFxView {
   particles: Particle[];
   projs: Proj[];
   floaters: Floater[];
-  foeDmg: Map<Foe, number>;
+  /** The count each group or barrel had when its last damage number popped up. */
+  foeShown: Map<Foe, number>;
   foeWasAlive: Map<Foe, boolean>;
   foeFlushAt: number;
   shake: number;
@@ -84,7 +86,7 @@ export function createFxState(): FxState {
     particles: [],
     projs: [],
     floaters: [],
-    foeDmg: new Map(),
+    foeShown: new Map(),
     foeFlash: new Map(),
     foeRecoil: new Map(),
     gateFlash: new Map(),
@@ -108,7 +110,7 @@ export function resetEffects(fx: FxState, run: RunState) {
   fx.particles = [];
   fx.projs = [];
   fx.floaters = [];
-  fx.foeDmg.clear();
+  fx.foeShown.clear();
   fx.foeFlash.clear();
   fx.foeRecoil.clear();
   fx.gateFlash.clear();
@@ -410,22 +412,23 @@ export function processSimEvents(vp: Viewport, run: RunState, fx: FxState, dt: n
     fx.foeWasAlive.set(f, f.alive);
   }
 
-  for (const h of run.hits) fx.foeDmg.set(h.foe, (fx.foeDmg.get(h.foe) ?? 0) + h.dmg);
   run.popups = [];
   run.hits = [];
   if (now >= fx.foeFlushAt) {
     fx.foeFlushAt = now + 0.22;
-    for (const [f, dmg] of fx.foeDmg) {
-      const d = f.z - run.z;
-      if (dmg >= 1 && d > 0 && f.alive) {
+    // Damage numbers are the drop in the count under the group, so the two always add up.
+    for (const f of [...run.level.foes, ...run.level.finale]) {
+      const count = foeCount(f);
+      const shown = (fx.foeShown.get(f) ?? foeCount({ ...f, hp: f.maxHp })) - count;
+      if (shown <= 0) continue;
+      fx.foeShown.set(f, count);
+      if (f.z > run.z && f.alive) {
         const p = foeScreen(vp, run, fx, f);
-        const shown = f.reward ? Math.max(1, Math.round(dmg / 6)) : Math.round(dmg);
         const fxX = f.reward ? p.sx + (f.lane === 2 ? -1 : 1) * u * 0.075 * Math.max(0.6, p.s) + rand(-6, 6) : p.sx + rand(-1, 1) * 18;
         const fy = f.reward ? p.sy - sh * p.s * 0.45 : p.sy - sh * p.s * 1.1;
         fx.floaters.push({ text: `-${shown}`, color: '#8a5a10', born: now, x: fxX, y: fy, life: 0.6, size: Math.max(11, u * 0.03 * Math.max(0.7, p.s)) });
       }
     }
-    fx.foeDmg.clear();
   }
 
   if (run.phase === 'run' && run.level.mode === 'march' && !run.finished) {
@@ -552,7 +555,9 @@ export function drawDecalsAndCorpses(vp: Viewport, run: RunState, fx: FxState) {
     const fade = Math.min(1, p.life / 1.2);
     const toss = Math.max(0, p.vy * age + 0.5 * p.g * age * age) * pr.s;
     const lieAmt = Math.min(1, age / 0.45);
-    drawSoldier(ctx, p.type ?? 'phalanx', !!p.enemy, p.tier ?? 0, 0, pr.sx + p.vx * age * pr.s, pr.sy - toss, sh * pr.s, fade * 0.95, (p.dir ?? 1) * lieAmt * (Math.PI / 2) * 0.95);
+    // Bodies drift only while in the air, not after they land.
+    const drift = p.vx * Math.min(age, (-2 * p.vy) / p.g);
+    drawSoldier(ctx, p.type ?? 'phalanx', !!p.enemy, p.tier ?? 0, 0, pr.sx + drift * pr.s, pr.sy - toss, sh * pr.s, fade * 0.95, (p.dir ?? 1) * lieAmt * (Math.PI / 2) * 0.95);
   }
 }
 
@@ -626,7 +631,10 @@ export function drawFloaters(vp: Viewport, fx: FxState, now: number) {
   for (const f of fx.floaters) {
     const age = now - f.born;
     ctx.globalAlpha = Math.max(0, 1 - (age / f.life) ** 2);
-    text(ctx, f.text, f.x, f.y - age * u * 0.08, f.size, f.color);
+    // Long messages stay on screen when the squad hugs a wall.
+    const half = textWidth(ctx, f.text, f.size) / 2 + 6;
+    const x = half * 2 > W ? W / 2 : Math.max(half, Math.min(W - half, f.x));
+    text(ctx, f.text, x, f.y - age * u * 0.08, f.size, f.color);
     ctx.globalAlpha = 1;
   }
 }
